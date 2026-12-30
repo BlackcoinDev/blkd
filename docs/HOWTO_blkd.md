@@ -1,0 +1,181 @@
+# HOWTO: Build, Test, and Run `blkd` on Ubuntu 26.04
+
+This guide covers building `blkd` (Blackcoin validating non-staking full node), running its test suites, syncing against `blackmored` v29.x on testnet and mainnet, and comparing RPC output for differential verification.
+
+---
+
+## 1. Push and Clone the `blackcoin` Branch
+
+From your development machine (if local commits have not been pushed yet):
+
+```bash
+cd /Users/blackcoindev/Development/Blackcoin/blkd
+git push BlackcoinDev blackcoin
+```
+
+On the Ubuntu 26.04 VM:
+
+```bash
+sudo apt update && sudo apt install -y git curl jq build-essential
+git clone -b blackcoin https://github.com/BlackcoinDev/blkd.git
+cd blkd
+```
+
+If already cloned:
+
+```bash
+git checkout blackcoin && git pull
+```
+
+---
+
+## 2. Install Go (1.24+) and Build
+
+Check the installed Go version:
+
+```bash
+go version || true
+```
+
+If Go is missing or older than 1.24, install the official tarball (replace `amd64` with `arm64` on ARM VMs):
+
+```bash
+curl -LO https://go.dev/dl/go1.26.2.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.2.linux-amd64.tar.gz
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
+source ~/.bashrc
+go version
+```
+
+Build the binary:
+
+```bash
+go build -o blkd .
+```
+
+---
+
+## 3. Run the Test Suites
+
+```bash
+go test -v ./blockchain -run "TestBlackcoin|TestBlackmore"
+go test ./mempool ./peer ./btcjson ./rpcclient ./mining/cpuminer
+(cd chaincfg && go test ./...)
+(cd txscript && go test ./...)
+go test -run "TestHelp|TestBlackcoinRPC" .
+```
+
+---
+
+## 4. Run `blkd`
+
+### Network Ports
+
+| Network | P2P Port | Suggested Local RPC Port |
+|---------|----------|--------------------------|
+| Mainnet | `15714`  | `15715`                  |
+| Testnet | `25714`  | `25715`                  |
+| Regtest | `35714`  | `35715`                  |
+
+> **Note:** `blkd`'s upstream default `--rpclisten` port is still `8334` (mainnet) / `18334` (testnet), so pass `--rpclisten` explicitly as shown below.
+
+### Testnet (Recommended First)
+
+Sync against a known `blackmored` v29.x peer first using `--connect`, or omit `--connect` to use DNS seeds:
+
+```bash
+./blkd \
+  --testnet \
+  --datadir=$HOME/.blkd-testnet \
+  --rpcuser=blk \
+  --rpcpass=blkpass \
+  --rpclisten=127.0.0.1:25715 \
+  --notls \
+  --txindex \
+  --connect=<blackmored-ip>:25714 \
+  --debuglevel=info,SYNC=debug,CHAN=debug
+```
+
+### Mainnet
+
+```bash
+./blkd \
+  --datadir=$HOME/.blkd-mainnet \
+  --rpcuser=blk \
+  --rpcpass=blkpass \
+  --rpclisten=127.0.0.1:15715 \
+  --notls \
+  --connect=<blackmored-ip>:15714 \
+  --debuglevel=info,SYNC=debug,CHAN=debug
+```
+
+---
+
+## 5. Inspect RPC Output and Compare Against `blackmored`
+
+### Chain status
+
+```bash
+curl -s --user blk:blkpass \
+  -H 'content-type: text/plain;' \
+  --data-binary '{"jsonrpc":"1.0","id":"1","method":"getblockchaininfo","params":[]}' \
+  http://127.0.0.1:25715/ | jq .result
+```
+
+### Block header and Blackcoin PoS metadata
+
+```bash
+HEIGHT=1000
+HASH=$(curl -s --user blk:blkpass \
+  --data-binary "{\"jsonrpc\":\"1.0\",\"id\":\"1\",\"method\":\"getblockhash\",\"params\":[$HEIGHT]}" \
+  http://127.0.0.1:25715/ | jq -r .result)
+
+curl -s --user blk:blkpass \
+  --data-binary "{\"jsonrpc\":\"1.0\",\"id\":\"1\",\"method\":\"getblockheader\",\"params\":[\"$HASH\",true]}" \
+  http://127.0.0.1:25715/ | jq .result
+```
+
+Compare `hash`, `flags` (`proof-of-work` / `proof-of-stake`), `modifier`, `bits`, and `difficulty` against `blackmored`:
+
+```bash
+blackmore-cli getblockheader "$HASH" true
+```
+
+For full PoS blocks (including `signature`), use `getblock` with verbosity `1` or `2`:
+
+```bash
+curl -s --user blk:blkpass \
+  --data-binary "{\"jsonrpc\":\"1.0\",\"id\":\"1\",\"method\":\"getblock\",\"params\":[\"$HASH\",1]}" \
+  http://127.0.0.1:25715/ | jq '{hash, height, flags, modifier, signature, bits, difficulty}'
+```
+
+---
+
+## 6. Key Consensus Checkpoints to Watch During IBD
+
+| Transition / Boundary | Mainnet | Testnet |
+|-----------------------|---------|---------|
+| Last PoW block | `10000` | `math.MaxInt32` (PoW allowed throughout) |
+| Protocol V1 retarget fix | `1395631999` | `1395631999` |
+| Protocol V2 (`nVersion >= 7`, SHA256d block ID, Scrypt PoW) | `1407053625` | `1407053625` |
+| Protocol V3 | `1444028400` | `1444028400` |
+| Protocol V3.1 (maturity + min fee floor) | `1713938400` | `1667779200` |
+| Protocol V3.2 (single-fee + strict conservation + witness v>1 ban) | `1796043600` | `1796043600` |
+
+Watch specifically for:
+- **PoW → PoS transition** (mainnet height `10001+`): confirms `CheckProofOfStake`, kernel hash, and `vchBlockSig`.
+- **Any `invalid block signature DER` error**: indicates historical PoS blocks requiring lax DER parsing in `CheckBlockSignature`.
+- **Pre-V3.2 exploit blocks** (mainnet heights `6119547`, `6121192`, `6121851`, `6123835`, `6124583`, `6127636`, `6129368`): must validate cleanly under pre-V3.2 replay rules.
+- **Restart persistence**: stop `blkd` with `Ctrl-C`, start it again, and confirm it resumes syncing without re-downloading or losing `flags`/`stakeModifier`.
+
+---
+
+## 7. Reporting Validation Failures
+
+If any block fails validation, record:
+1. Network (`mainnet` / `testnet` / `regtest`)
+2. Block height and hash
+3. Exact error line from `blkd` output
+4. Output of `blackmore-cli getblock <hash> 0` and `blackmore-cli getblock <hash> 2`
+
+That allows adding the exact block as a regression fixture in `blockchain/`.
