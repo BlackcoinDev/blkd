@@ -103,6 +103,23 @@ func feeForRateCeil(ratePerKB int64, numBytes uint64) int64 {
 	return int64(q*numBytes + rem)
 }
 
+// BlackcoinBlockMeta returns the PoS flag and rolling stake modifier for the
+// block identified by hash, or an error if the block is unknown.
+//
+// This function is safe for concurrent access.
+func (b *BlockChain) BlackcoinBlockMeta(hash *chainhash.Hash) (bool, chainhash.Hash, error) {
+	node := b.index.LookupNode(hash)
+	if node == nil {
+		return false, chainhash.Hash{}, fmt.Errorf("block %s is not known", hash)
+	}
+
+	b.index.RLock()
+	isPoS := node.IsProofOfStake()
+	mod := node.stakeModifier
+	b.index.RUnlock()
+	return isPoS, mod, nil
+}
+
 // ComputeStakeModifier computes SHA256d(kernel || prev.stakeModifier),
 // matching ComputeStakeModifier in src/pos.cpp.
 func ComputeStakeModifier(prev *blockNode, kernel chainhash.Hash) chainhash.Hash {

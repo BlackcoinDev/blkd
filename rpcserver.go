@@ -743,6 +743,27 @@ func createVoutList(mtx *wire.MsgTx, chainParams *chaincfg.Params, filterAddrMap
 	return voutList
 }
 
+// blackcoinBlockFlags formats the proof type string matching Blackcoin More's
+// blockheaderToJSON (src/rpc/blockchain.cpp:210).
+func blackcoinBlockFlags(isPoS bool) string {
+	if isPoS {
+		return "proof-of-stake"
+	}
+	return "proof-of-work"
+}
+
+// msgTxUnixTime returns the normalized uint32-range Unix timestamp for a
+// transaction, matching wire/msgtx.go (zero/negative timestamps map to 0).
+func msgTxUnixTime(mtx *wire.MsgTx) int64 {
+	if mtx.Timestamp.IsZero() {
+		return 0
+	}
+	if u := mtx.Timestamp.Unix(); u > 0 {
+		return int64(uint32(u))
+	}
+	return 0
+}
+
 // createTxRawResult converts the passed transaction and associated parameters
 // to a raw transaction JSON object.
 func createTxRawResult(chainParams *chaincfg.Params, mtx *wire.MsgTx,
@@ -767,9 +788,18 @@ func createTxRawResult(chainParams *chaincfg.Params, mtx *wire.MsgTx,
 		LockTime: mtx.LockTime,
 	}
 
+	// Blackcoin More (src/core_write.cpp:179-180, src/rpc/rawtransaction.cpp:76-78):
+	// v1 transactions (int32(version) < 2) report their serialized nTime in "time";
+	// v2+ transactions only set "time" to the block time when confirmed.
+	hasTxTime := wire.HasTxTimestamp(mtx.Version)
+	if hasTxTime {
+		txReply.Time = msgTxUnixTime(mtx)
+	}
+
 	if blkHeader != nil {
-		// This is not a typo, they are identical in bitcoind as well.
-		txReply.Time = blkHeader.Timestamp.Unix()
+		if !hasTxTime {
+			txReply.Time = blkHeader.Timestamp.Unix()
+		}
 		txReply.Blocktime = blkHeader.Timestamp.Unix()
 		txReply.BlockHash = blkHash
 		txReply.Confirmations = uint64(1 + chainHeight - blkHeight)
@@ -807,6 +837,10 @@ func handleDecodeRawTransaction(s *rpcServer, cmd interface{}, closeChan <-chan 
 		Locktime: mtx.LockTime,
 		Vin:      createVinList(mtx),
 		Vout:     createVoutList(mtx, s.cfg.ChainParams, nil),
+	}
+	if wire.HasTxTimestamp(mtx.Version) {
+		t := msgTxUnixTime(mtx)
+		txReply.Time = &t
 	}
 	return txReply, nil
 }
@@ -1148,6 +1182,12 @@ func handleGetBlock(s *rpcServer, cmd interface{}, closeChan <-chan struct{}) (i
 
 	params := s.cfg.ChainParams
 	blockHeader := &blk.MsgBlock().Header
+	isPoS := blk.MsgBlock().IsProofOfStake()
+	_, stakeModifier, _ := s.cfg.Chain.BlackcoinBlockMeta(hash)
+	var blockSig string
+	if isPoS {
+		blockSig = hex.EncodeToString(blk.MsgBlock().Signature)
+	}
 	blockReply := btcjson.GetBlockVerboseResult{
 		Hash:          c.Hash,
 		Version:       blockHeader.Version,
@@ -1163,6 +1203,9 @@ func handleGetBlock(s *rpcServer, cmd interface{}, closeChan <-chan struct{}) (i
 		Weight:        int32(blockchain.GetBlockWeight(blk)),
 		Bits:          strconv.FormatInt(int64(blockHeader.Bits), 16),
 		Difficulty:    getDifficultyRatio(blockHeader.Bits, params),
+		Flags:         blackcoinBlockFlags(isPoS),
+		Modifier:      stakeModifier.String(),
+		Signature:     blockSig,
 		NextHash:      nextHashString,
 	}
 
@@ -1411,6 +1454,7 @@ func handleGetBlockHeader(s *rpcServer, cmd interface{}, closeChan <-chan struct
 	}
 
 	params := s.cfg.ChainParams
+	isPoS, stakeModifier, _ := s.cfg.Chain.BlackcoinBlockMeta(hash)
 	blockHeaderReply := btcjson.GetBlockHeaderVerboseResult{
 		Hash:          c.Hash,
 		Confirmations: int64(1 + best.Height - blockHeight),
@@ -1424,6 +1468,8 @@ func handleGetBlockHeader(s *rpcServer, cmd interface{}, closeChan <-chan struct
 		Time:          blockHeader.Timestamp.Unix(),
 		Bits:          strconv.FormatInt(int64(blockHeader.Bits), 16),
 		Difficulty:    getDifficultyRatio(blockHeader.Bits, params),
+		Flags:         blackcoinBlockFlags(isPoS),
+		Modifier:      stakeModifier.String(),
 	}
 	return blockHeaderReply, nil
 }

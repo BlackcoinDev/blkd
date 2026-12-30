@@ -30,6 +30,8 @@ type GetBlockHeaderVerboseResult struct {
 	Nonce         uint64  `json:"nonce"`
 	Bits          string  `json:"bits"`
 	Difficulty    float64 `json:"difficulty"`
+	Flags         string  `json:"flags,omitempty"`
+	Modifier      string  `json:"modifier,omitempty"`
 	PreviousHash  string  `json:"previousblockhash,omitempty"`
 	NextHash      string  `json:"nextblockhash,omitempty"`
 }
@@ -88,6 +90,9 @@ type GetBlockVerboseResult struct {
 	Nonce         uint32        `json:"nonce"`
 	Bits          string        `json:"bits"`
 	Difficulty    float64       `json:"difficulty"`
+	Flags         string        `json:"flags,omitempty"`
+	Modifier      string        `json:"modifier,omitempty"`
+	Signature     string        `json:"signature,omitempty"`
 	PreviousHash  string        `json:"previousblockhash"`
 	NextHash      string        `json:"nextblockhash,omitempty"`
 }
@@ -114,6 +119,9 @@ type GetBlockVerboseTxResult struct {
 	Nonce         uint32        `json:"nonce"`
 	Bits          string        `json:"bits"`
 	Difficulty    float64       `json:"difficulty"`
+	Flags         string        `json:"flags,omitempty"`
+	Modifier      string        `json:"modifier,omitempty"`
+	Signature     string        `json:"signature,omitempty"`
 	PreviousHash  string        `json:"previousblockhash"`
 	NextHash      string        `json:"nextblockhash,omitempty"`
 }
@@ -809,6 +817,7 @@ type SearchRawTransactionsResult struct {
 type TxRawDecodeResult struct {
 	Txid     string `json:"txid"`
 	Version  int32  `json:"version"`
+	Time     *int64 `json:"time,omitempty"`
 	Locktime uint32 `json:"locktime"`
 	Vin      []Vin  `json:"vin"`
 	Vout     []Vout `json:"vout"`
