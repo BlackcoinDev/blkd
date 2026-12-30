@@ -565,17 +565,17 @@ var RegressionNetParams = Params{
 	// Mempool parameters
 	RelayNonStdTxs: true,
 
-	// Human-readable part for Bech32 encoded segwit addresses.
-	Bech32HRPSegwit: "bcrt",
+	// Human-readable part for Bech32 encoded segwit addresses (More regtest uses "blrt").
+	Bech32HRPSegwit: "blrt",
 
 	// Address encoding magics
 	PubKeyHashAddrID: 0x6f,
 	ScriptHashAddrID: 0xc4,
 	PrivateKeyID:     0xef,
 
-	// BIP32 hierarchical deterministic extended key magics
-	HDPrivateKeyID: [4]byte{0x04, 0x35, 0x83, 0x94},
-	HDPublicKeyID:  [4]byte{0x04, 0x35, 0x87, 0xcf},
+	// BIP32 hierarchical deterministic extended key magics (More regtest).
+	HDPrivateKeyID: [4]byte{0x04, 0x88, 0xad, 0xe4},
+	HDPublicKeyID:  [4]byte{0x04, 0x88, 0xb2, 0x1e},
 
 	// BIP44 coin type used in the hierarchical deterministic path for
 	// address generation.
