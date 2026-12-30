@@ -5,6 +5,7 @@
 package mempool
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,22 +38,32 @@ func TestBlackcoinMempoolPolicy(t *testing.T) {
 		AdjustedTime:   func() time.Time { return now },
 	})
 
-	// 1. Loose coinstake transaction must be rejected.
+	// 1. Loose coinstake transaction must be rejected with RejectInvalid.
 	csMsg := wire.NewMsgTx(2)
 	csMsg.AddTxIn(wire.NewTxIn(&wire.OutPoint{Hash: chainhash.Hash{0xaa}, Index: 0}, []byte{0x51}, nil))
 	csMsg.AddTxOut(wire.NewTxOut(0, nil))
 	csMsg.AddTxOut(wire.NewTxOut(150000000, []byte{txscript.OP_TRUE}))
 	if _, err := mp.ProcessTransaction(btcutil.NewTx(csMsg), false, false, 0); err == nil {
 		t.Fatalf("loose coinstake transaction must be rejected")
+	} else {
+		code, ok := extractRejectCode(err)
+		if !ok || code != wire.RejectInvalid || !strings.Contains(err.Error(), "individual coinstake") {
+			t.Fatalf("unexpected loose coinstake error: code=%v (ok=%v) err=%v", code, ok, err)
+		}
 	}
 
-	// 2. v1 transaction with timestamp > FutureDrift must be rejected.
+	// 2. v1 transaction with timestamp > FutureDrift must be rejected with RejectNonstandard.
 	futureV1 := wire.NewMsgTx(1)
 	futureV1.Timestamp = now.Add(60 * time.Second)
 	futureV1.AddTxIn(wire.NewTxIn(&wire.OutPoint{Hash: chainhash.Hash{0xbb}, Index: 0}, []byte{0x51}, nil))
 	futureV1.AddTxOut(wire.NewTxOut(100000, []byte{txscript.OP_TRUE}))
 	if _, err := mp.ProcessTransaction(btcutil.NewTx(futureV1), false, false, 0); err == nil {
 		t.Fatalf("v1 transaction beyond FutureDrift must be rejected")
+	} else {
+		code, ok := extractRejectCode(err)
+		if !ok || code != wire.RejectNonstandard || !strings.Contains(err.Error(), "FutureDrift") {
+			t.Fatalf("unexpected FutureDrift error: code=%v (ok=%v) err=%v", code, ok, err)
+		}
 	}
 
 	// 3. Fee floor enforced even for small transactions under V3.1+.

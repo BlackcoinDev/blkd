@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/address/v2"
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
@@ -29,29 +30,35 @@ func TestCalcMinRequiredTxRelayFee(t *testing.T) {
 	}{
 		{
 			// Ensure combination of size and fee that are less than 1000
-			// produce a non-zero fee.
+			// produce a non-zero fee using ceiling division.
 			"250 bytes with relay fee of 3",
 			250,
 			3,
-			3,
+			1,
 		},
 		{
 			"100 bytes with default minimum relay fee",
 			100,
 			DefaultMinRelayTxFee,
-			100,
+			10000,
 		},
 		{
 			"max standard tx size with default minimum relay fee",
 			maxStandardTxWeight / 4,
 			DefaultMinRelayTxFee,
-			100000,
+			10000000,
 		},
 		{
 			"max standard tx size with max satoshi relay fee",
 			maxStandardTxWeight / 4,
 			btcutil.MaxSatoshi,
-			btcutil.MaxSatoshi,
+			210000000000000000,
+		},
+		{
+			"max standard tx size with max blackcoin money relay fee clamps",
+			maxStandardTxWeight / 4,
+			btcutil.Amount(blockchain.MaxBlackcoinMoney),
+			blockchain.MaxBlackcoinMoney,
 		},
 		{
 			"1500 bytes with 5000 relay fee",
@@ -81,7 +88,7 @@ func TestCalcMinRequiredTxRelayFee(t *testing.T) {
 			"782 bytes with 2550 relay fee",
 			782,
 			2550,
-			1994,
+			1995,
 		},
 	}
 
@@ -623,10 +630,13 @@ func TestCheckTransactionStandard(t *testing.T) {
 
 	pastMedianTime := time.Now()
 	for _, test := range tests {
-		// Ensure standardness is as expected.
+		// Ensure standardness is as expected. Use a 1000 sat/kB relay
+		// fee so the upstream P2A dust threshold fixtures (239/240 sat)
+		// test their intended boundary independently of Blackcoin's
+		// default relay fee.
 		err := CheckTransactionStandard(
 			btcutil.NewTx(&test.tx), test.height, pastMedianTime,
-			DefaultMinRelayTxFee, 1,
+			btcutil.Amount(1000), 1,
 		)
 		if err == nil && test.isStandard {
 			// Test passes since function returned standard for a

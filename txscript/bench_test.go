@@ -31,6 +31,14 @@ func init() {
 	}
 
 	txBytes := hexToBytes(string(txHex))
+	// Legacy Bitcoin v1 fixture omits Blackcoin's 4-byte v1 nTime field.
+	if len(txBytes) >= 4 && txBytes[0] == 1 && txBytes[1] == 0 && txBytes[2] == 0 && txBytes[3] == 0 {
+		withTime := make([]byte, 0, len(txBytes)+4)
+		withTime = append(withTime, txBytes[:4]...)
+		withTime = append(withTime, 0, 0, 0, 0)
+		withTime = append(withTime, txBytes[4:]...)
+		txBytes = withTime
+	}
 	err = manyInputsBenchTx.Deserialize(bytes.NewReader(txBytes))
 	if err != nil {
 		panic(err)

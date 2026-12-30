@@ -60,12 +60,27 @@ func calcMinRequiredTxRelayFee(serializedSize int64, minRelayTxFee btcutil.Amoun
 	if serializedSize <= 0 || minRelayTxFee <= 0 {
 		return 0
 	}
-	// Ceiling division matching Blackcoin More's CFeeRate::GetFeeChecked().
-	minFee := (serializedSize*int64(minRelayTxFee) + 999) / 1000
-	if minFee < 0 || minFee > blockchain.MaxBlackcoinMoney {
+	// Ceiling division matching Blackcoin More's CFeeRate::GetFeeChecked(),
+	// using overflow-safe arithmetic across the full int64 domain.
+	size := uint64(serializedSize)
+	rate := uint64(minRelayTxFee)
+	q := rate / 1000
+	r := rate % 1000
+	maxMoney := uint64(blockchain.MaxBlackcoinMoney)
+	var rem uint64
+	if r > 0 {
+		rq := size / 1000
+		rr := size % 1000
+		remLow := (r*rr + 999) / 1000
+		if remLow > maxMoney || rq > (maxMoney-remLow)/r {
+			return blockchain.MaxBlackcoinMoney
+		}
+		rem = r*rq + remLow
+	}
+	if rem > maxMoney || q > (maxMoney-rem)/size {
 		return blockchain.MaxBlackcoinMoney
 	}
-	return minFee
+	return int64(q*size + rem)
 }
 
 // utxoEntry is an interface that provides access to UTXO data needed for

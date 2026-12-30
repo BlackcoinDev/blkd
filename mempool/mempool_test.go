@@ -241,18 +241,19 @@ func (p *poolHarness) CreateSignedTx(inputs []spendableOutput,
 	return btcutil.NewTx(tx), nil
 }
 
-// CreateTxChain creates a chain of zero-fee transactions (each subsequent
-// transaction spends the entire amount from the previous one) with the first
-// one spending the provided outpoint.  Each transaction spends the entire
-// amount of the previous one and as such does not include any fees.
+// CreateTxChain creates a chain of transactions paying the Blackcoin minimum
+// fee per KB (each subsequent transaction spends the previous output minus the
+// fee) with the first one spending the provided outpoint.
 func (p *poolHarness) CreateTxChain(firstOutput spendableOutput, numTxns uint32) ([]*btcutil.Tx, error) {
 	txChain := make([]*btcutil.Tx, 0, numTxns)
 	prevOutPoint := firstOutput.outPoint
 	spendableAmount := firstOutput.amount
+	const txFee = btcutil.Amount(blockchain.BlackcoinTxFeePerKB)
 	for i := uint32(0); i < numTxns; i++ {
+		spendableAmount -= txFee
 		// Create the transaction using the previous transaction output
-		// and paying the full amount to the payment address associated
-		// with the harness.
+		// and paying the remaining amount to the payment address
+		// associated with the harness.
 		tx := wire.NewMsgTx(wire.TxVersion)
 		tx.AddTxIn(&wire.TxIn{
 			PreviousOutPoint: prevOutPoint,
@@ -952,11 +953,11 @@ func TestSignalsReplacement(t *testing.T) {
 
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, false, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				return ctx.addSignedTx(outs, 1, 0, false, false)
+				return ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 			},
 			signalsReplacement: false,
 		},
@@ -970,11 +971,11 @@ func TestSignalsReplacement(t *testing.T) {
 
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, true, true)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, true)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				return ctx.addSignedTx(outs, 1, 0, false, false)
+				return ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 			},
 			signalsReplacement: false,
 		},
@@ -991,15 +992,15 @@ func TestSignalsReplacement(t *testing.T) {
 				// signal replacement.
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				a := ctx.addSignedTx(outs, 1, 0, true, false)
+				a := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, false)
 
 				aOut := txOutToSpendableOut(a, 0)
 				outs = []spendableOutput{aOut}
-				b := ctx.addSignedTx(outs, 1, 0, false, false)
+				b := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				bOut := txOutToSpendableOut(b, 0)
 				outs = []spendableOutput{bOut}
-				return ctx.addSignedTx(outs, 1, 0, false, false)
+				return ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 			},
 			signalsReplacement: true,
 		},
@@ -1009,7 +1010,7 @@ func TestSignalsReplacement(t *testing.T) {
 				coinbase := ctx.addCoinbaseTx(1)
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				return ctx.addSignedTx(outs, 1, 0, true, false)
+				return ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, false)
 			},
 			signalsReplacement: true,
 		},
@@ -1071,11 +1072,11 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, false, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				return ctx.addSignedTx(outs, 2, 0, false, false)
+				return ctx.addSignedTx(outs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 			},
 			isReplacement: false,
 		},
@@ -1087,12 +1088,12 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				coinbase1 := ctx.addCoinbaseTx(1)
 				coinbaseOut1 := txOutToSpendableOut(coinbase1, 0)
 				outs := []spendableOutput{coinbaseOut1}
-				ctx.addSignedTx(outs, 1, 0, true, false)
+				ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, false)
 
 				coinbase2 := ctx.addCoinbaseTx(1)
 				coinbaseOut2 := txOutToSpendableOut(coinbase2, 0)
 				outs = []spendableOutput{coinbaseOut2}
-				ctx.addSignedTx(outs, 1, 0, false, false)
+				ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				// Create a transaction that spends both
 				// coinbase outputs that were spent above. This
@@ -1101,7 +1102,7 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				// replacement.
 				outs = []spendableOutput{coinbaseOut1, coinbaseOut2}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 1, 0, false,
+					outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1130,11 +1131,11 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				// coinbase output.
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, true, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				ctx.addSignedTx(outs, 1, 0, false, false)
+				ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				// Create another transaction that spends the
 				// same coinbase output. Since the original
@@ -1142,7 +1143,7 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				// should also be conflicts.
 				outs = []spendableOutput{coinbaseOut}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 2, 0, false,
+					outs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1165,11 +1166,11 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				// coinbase output.
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, true, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), true, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				ctx.addSignedTx(outs, 1, 0, false, false)
+				ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				// Create another transaction that spends the
 				// same coinbase output. Since the original
@@ -1177,7 +1178,7 @@ func TestCheckPoolDoubleSpend(t *testing.T) {
 				// should also be conflicts.
 				outs = []spendableOutput{coinbaseOut}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 2, 0, false,
+					outs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1251,12 +1252,12 @@ func TestConflicts(t *testing.T) {
 
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, false, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 2, 0, false,
+					outs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1277,21 +1278,21 @@ func TestConflicts(t *testing.T) {
 				coinbaseOut1 := txOutToSpendableOut(coinbase1, 0)
 				outs := []spendableOutput{coinbaseOut1}
 				conflict1 := ctx.addSignedTx(
-					outs, 1, 0, false, false,
+					outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false,
 				)
 
 				coinbase2 := ctx.addCoinbaseTx(1)
 				coinbaseOut2 := txOutToSpendableOut(coinbase2, 0)
 				outs = []spendableOutput{coinbaseOut2}
 				conflict2 := ctx.addSignedTx(
-					outs, 1, 0, false, false,
+					outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false,
 				)
 
 				// Create a transaction that spends both
 				// coinbase outputs that were spent above.
 				outs = []spendableOutput{coinbaseOut1, coinbaseOut2}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 1, 0, false,
+					outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1317,11 +1318,11 @@ func TestConflicts(t *testing.T) {
 				// coinbase output.
 				coinbaseOut := txOutToSpendableOut(coinbase, 0)
 				outs := []spendableOutput{coinbaseOut}
-				parent := ctx.addSignedTx(outs, 1, 0, false, false)
+				parent := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				parentOut := txOutToSpendableOut(parent, 0)
 				outs = []spendableOutput{parentOut}
-				child := ctx.addSignedTx(outs, 1, 0, false, false)
+				child := ctx.addSignedTx(outs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 				// Create another transaction that spends the
 				// same coinbase output. Since the original
@@ -1329,7 +1330,7 @@ func TestConflicts(t *testing.T) {
 				// should also be conflicts.
 				outs = []spendableOutput{coinbaseOut}
 				tx, err := ctx.harness.CreateSignedTx(
-					outs, 2, 0, false,
+					outs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false,
 				)
 				if err != nil {
 					ctx.t.Fatalf("unable to create "+
@@ -1401,21 +1402,21 @@ func TestAncestorsDescendants(t *testing.T) {
 	// chain like so to properly detect ancestors and descendants past a
 	// single parent/child.
 	aInputs := outputs[:1]
-	a := ctx.addSignedTx(aInputs, 2, 0, false, false)
+	a := ctx.addSignedTx(aInputs, 2, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 	bInputs := []spendableOutput{txOutToSpendableOut(a, 0)}
-	b := ctx.addSignedTx(bInputs, 1, 0, false, false)
+	b := ctx.addSignedTx(bInputs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 	cInputs := []spendableOutput{txOutToSpendableOut(a, 1)}
-	c := ctx.addSignedTx(cInputs, 1, 0, false, false)
+	c := ctx.addSignedTx(cInputs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 	dInputs := []spendableOutput{txOutToSpendableOut(c, 0)}
-	d := ctx.addSignedTx(dInputs, 1, 0, false, false)
+	d := ctx.addSignedTx(dInputs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 	eInputs := []spendableOutput{
 		txOutToSpendableOut(b, 0), txOutToSpendableOut(d, 0),
 	}
-	e := ctx.addSignedTx(eInputs, 1, 0, false, false)
+	e := ctx.addSignedTx(eInputs, 1, btcutil.Amount(blockchain.BlackcoinTxFeePerKB), false, false)
 
 	// We'll be querying for the ancestors of E. We should expect to see all
 	// of the transactions that it depends on.

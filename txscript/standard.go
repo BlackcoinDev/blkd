@@ -19,6 +19,11 @@ const (
 	// 220 bytes of data, +1 for OP_RETURN, +2 for pushdata = 223).
 	MaxDataCarrierSize = 220
 
+	// MaxOpReturnRelay is the maximum total serialized script size in bytes
+	// allowed for a standard OP_RETURN script (Blackcoin More's
+	// MAX_OP_RETURN_RELAY = 223).
+	MaxOpReturnRelay = 223
+
 	// StandardVerifyFlags are the script flags which are used when
 	// executing transaction scripts to enforce additional checks which
 	// are required for the script to be considered standard.  These checks
@@ -549,6 +554,12 @@ func isNullDataScript(scriptVersion uint16, script []byte) bool {
 	// Single OP_RETURN.
 	if len(script) == 1 {
 		return true
+	}
+
+	// Enforce Blackcoin More's total OP_RETURN script length limit so
+	// non-minimal pushes (e.g. OP_PUSHDATA2/4 with 220 bytes) are rejected.
+	if len(script) > MaxOpReturnRelay {
+		return false
 	}
 
 	// OP_RETURN followed by data push up to MaxDataCarrierSize bytes.

@@ -337,7 +337,7 @@ func TestPeerConnection(t *testing.T) {
 		UserAgentVersion:  "1.0",
 		UserAgentComments: []string{"comment"},
 		ChainParams:       &chaincfg.MainNetParams,
-		ProtocolVersion:   wire.RejectVersion, // Configure with older version
+		ProtocolVersion:   wire.MinPeerProtocolVersion,
 		Services:          0,
 		TrickleInterval:   time.Second * 10,
 		AllowSelfConns:    true,
@@ -356,7 +356,7 @@ func TestPeerConnection(t *testing.T) {
 	wantStats1 := peerStats{
 		wantUserAgent:       wire.DefaultUserAgent + "peer:1.0(comment)/",
 		wantServices:        0,
-		wantProtocolVersion: wire.RejectVersion,
+		wantProtocolVersion: wire.MinPeerProtocolVersion,
 		wantConnected:       true,
 		wantVersionKnown:    true,
 		wantVerAckReceived:  true,
@@ -364,14 +364,14 @@ func TestPeerConnection(t *testing.T) {
 		wantLastPingNonce:   uint64(0),
 		wantLastPingMicros:  int64(0),
 		wantTimeOffset:      int64(0),
-		wantBytesSent:       167, // 143 version + 24 verack
-		wantBytesReceived:   167,
+		wantBytesSent:       191, // 143 version + 24 sendaddrv2 + 24 verack
+		wantBytesReceived:   191,
 		wantWitnessEnabled:  false,
 	}
 	wantStats2 := peerStats{
 		wantUserAgent:       wire.DefaultUserAgent + "peer:1.0(comment)/",
 		wantServices:        wire.SFNodeNetwork | wire.SFNodeWitness,
-		wantProtocolVersion: wire.RejectVersion,
+		wantProtocolVersion: wire.MinPeerProtocolVersion,
 		wantConnected:       true,
 		wantVersionKnown:    true,
 		wantVerAckReceived:  true,
@@ -379,8 +379,8 @@ func TestPeerConnection(t *testing.T) {
 		wantLastPingNonce:   uint64(0),
 		wantLastPingMicros:  int64(0),
 		wantTimeOffset:      int64(0),
-		wantBytesSent:       167, // 143 version + 24 verack
-		wantBytesReceived:   167,
+		wantBytesSent:       191, // 143 version + 24 sendaddrv2 + 24 verack
+		wantBytesReceived:   191,
 		wantWitnessEnabled:  true,
 	}
 
@@ -1222,6 +1222,8 @@ func TestSendAddrV2Handshake(t *testing.T) {
 			"handshake with legacy inbound peer",
 			false,
 			func() (*peer.Peer, *peer.Peer, error) {
+				// Blackcoin requires protocol >= 70016 (== AddrV2Version);
+				// verify legacy inbound peers are disconnected without verack.
 				legacyVersion := wire.AddrV2Version - 1
 				peer1Cfg.ProtocolVersion = legacyVersion
 				inPeer := peer.NewInboundPeer(peer1Cfg)
@@ -1237,21 +1239,17 @@ func TestSendAddrV2Handshake(t *testing.T) {
 					return nil, nil, err
 				}
 
-				for i := 0; i < 2; i++ {
-					select {
-					case <-verack:
-					case <-time.After(time.Second * 2):
-						return nil, nil, verackErr
-					}
-				}
-
-				return inPeer, outPeer, nil
+				outPeer.WaitForDisconnect()
+				inPeer.WaitForDisconnect()
+				return nil, nil, nil
 			},
 		},
 		{
 			"handshake with legacy outbound peer",
 			false,
 			func() (*peer.Peer, *peer.Peer, error) {
+				// Blackcoin requires protocol >= 70016 (== AddrV2Version);
+				// verify legacy outbound peers are disconnected without verack.
 				inPeer := peer.NewInboundPeer(peer1Cfg)
 				legacyVersion := wire.AddrV2Version - 1
 				peer2Cfg.ProtocolVersion = legacyVersion
@@ -1267,15 +1265,9 @@ func TestSendAddrV2Handshake(t *testing.T) {
 					return nil, nil, err
 				}
 
-				for i := 0; i < 2; i++ {
-					select {
-					case <-verack:
-					case <-time.After(time.Second * 2):
-						return nil, nil, verackErr
-					}
-				}
-
-				return inPeer, outPeer, nil
+				inPeer.WaitForDisconnect()
+				outPeer.WaitForDisconnect()
+				return nil, nil, nil
 			},
 		},
 	}
@@ -1286,6 +1278,9 @@ func TestSendAddrV2Handshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TestSendAddrV2Handshake setup #%d: "+
 				"unexpected err: %v", i, err)
+		}
+		if inPeer == nil && outPeer == nil {
+			continue
 		}
 
 		if inPeer.WantsAddrV2() != test.expectsV2 {
