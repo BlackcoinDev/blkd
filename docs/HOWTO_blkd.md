@@ -182,7 +182,7 @@ curl -s --user blk:blkpass \
 
 Watch specifically for:
 - **PoW → PoS transition** (mainnet height `10001+`): confirms `CheckProofOfStake`, kernel hash, and `vchBlockSig`.
-- **Any `invalid block signature DER` error**: indicates historical PoS blocks requiring lax DER parsing in `CheckBlockSignature`.
+- **Any `invalid block signature DER` error**: unexpected since `parseDERSignatureLax` is already ported (`24a1b17f`), so capture the raw block and check for an edge case in the lax DER parser.
 - **Pre-V3.2 exploit blocks** (mainnet heights `6119547`, `6121192`, `6121851`, `6123835`, `6124583`, `6127636`, `6129368`): must validate cleanly under pre-V3.2 replay rules.
 - **Restart persistence**: stop `blkd` with `Ctrl-C`, start it again, and confirm it resumes syncing without re-downloading or losing `flags`/`stakeModifier`.
 
@@ -197,3 +197,57 @@ If any block fails validation, record:
 4. Output of `blackmore-cli getblock <hash> 0` and `blackmore-cli getblock <hash> 2`
 
 That allows adding the exact block as a regression fixture in `blockchain/`.
+
+---
+
+## 8. Mainnet PoS IBD Test Checklist
+
+Now that regtest PoS sync (`1,575+` blocks, `0` mismatches) is clean, run the mainnet PoS IBD test in this order:
+
+1. **Push and build on the VM**
+   - Push the latest `blackcoin` commits (`5b897e76..d40f1189` and later) to `BlackcoinDev/blackcoin`.
+   - On Ubuntu: pull, rebuild `go build -o blkd .`, and run the targeted tests:
+     ```bash
+     go test -v ./blockchain -run "TestBlackcoin|TestBlackmore"
+     go test ./mempool ./peer ./btcjson ./rpcclient ./mining/cpuminer
+     (cd chaincfg && go test ./...)
+     (cd txscript && go test ./...)
+     go test -run "TestHelp|TestBlackcoinRPC" .
+     ```
+
+2. **Start mainnet sync**
+   - Use `--connect` to a known-good mainnet `blackmored` peer if available.
+   - For the initial sync validation run, omit `--txindex` for speed and disk; add it later for `getrawtransaction` checks.
+   - Keep checkpoints enabled and pass `--rpclisten=127.0.0.1:15715 --notls`:
+     ```bash
+     ./blkd \
+       --datadir=$HOME/.blkd-mainnet \
+       --rpcuser=blk \
+       --rpcpass=blkpass \
+       --rpclisten=127.0.0.1:15715 \
+       --notls \
+       --connect=<blackmored-ip>:15714 \
+       --debuglevel=SYNC=debug,CHAN=debug
+     ```
+
+3. **Watch the critical mainnet boundaries**
+   - **Height `10001`**: first PoS block after `LastPOWBlock=10000` — exercises `CheckProofOfStake`, kernel hash, coinstake validation, and `CheckBlockSignature`.
+   - **Any `invalid block signature DER` error**: unexpected since `parseDERSignatureLax` is already ported (`24a1b17f`), so capture the raw block to check for a lax-DER edge case.
+   - **Protocol V2/V3/V3.1/V3.2 boundaries**, including the pre-V3.2 exploit blocks (`6119547`, `6121192`, `6121851`, `6123835`, `6124583`, `6127636`, `6129368`); capture exact failures if any appear.
+   - **Restart test around height `10002+`**: stop after a few PoS blocks, restart, and verify persisted `flags`/`stakeModifier` and clean resume.
+
+4. **Live differential checks against `blackmored`**
+   - At sampled heights across PoW, early PoS, V2/V3, V3.1, V3.2, and the tip, compare:
+     - `hash`
+     - `flags` (`proof-of-work` / `proof-of-stake`)
+     - `modifier`
+     - `bits` / `difficulty`
+     - PoS block `signature` via `getblock`
+   - Verify `getblockheader` / `getblock` RPC output against `blackmore-cli` at those heights.
+
+5. **Failure protocol**
+   - If a block fails, capture height, hash, exact `blkd` error line, and `blackmore-cli getblock <hash> 0` / `2`, then add the block as a regression fixture before changing consensus logic.
+
+6. **After mainnet IBD passes**
+   - Live tip tracking, restart persistence, and basic reorg/mempool/P2P parity tests against `blackmored`.
+   - Full workspace regression cleanup and release-readiness checks (remaining legacy test fixtures, unported network params, RPC edge cases).
