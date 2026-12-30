@@ -29,7 +29,9 @@ git checkout blackcoin && git pull
 
 ---
 
-## 2. Install Go (1.24+) and Build
+## 2. Install Go (1.26.12+) and Build
+
+`go.mod` declares `go 1.26.12`, so install Go 1.26.12 or newer.
 
 Check the installed Go version:
 
@@ -37,11 +39,11 @@ Check the installed Go version:
 go version || true
 ```
 
-If Go is missing or older than 1.24, install the official tarball (replace `amd64` with `arm64` on ARM VMs):
+If Go is missing or older than 1.26.12, install the official tarball (replace `amd64` with `arm64` on ARM VMs; if this exact patch tarball is unavailable, use the latest 1.26.x/1.27.x from https://go.dev/dl/):
 
 ```bash
-curl -LO https://go.dev/dl/go1.26.2.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.2.linux-amd64.tar.gz
+curl -LO https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
 source ~/.bashrc
 go version
@@ -79,9 +81,20 @@ go test -run "TestHelp|TestBlackcoinRPC" .
 
 > **Note:** `blkd`'s upstream default `--rpclisten` port is still `8334` (mainnet) / `18334` (testnet), so pass `--rpclisten` explicitly as shown below.
 
-### Testnet (Recommended First)
+> `--datadir` is namespaced by network internally: the paths used below become
+> `$HOME/.blkd-testnet/testnet` and `$HOME/.blkd-mainnet/mainnet`.
+> `--connect` also disables DNS seeding and inbound listening; add
+> `--listen=0.0.0.0:25714` (or `15714`) if you also want inbound peers.
 
-Sync against a known `blackmored` v29.x peer first using `--connect`, or omit `--connect` to use DNS seeds:
+### Testnet (Connectivity First)
+
+Use testnet first to validate P2P connectivity, header sync, and RPC. Note that
+testnet's `LastPOWBlock` is `math.MaxInt32`, so testnet does not exercise PoS,
+stake kernels, or PoS block-signature/DER validation; mainnet is required for
+those.
+
+Sync against a known `blackmored` v29.x peer using `--connect`, or omit
+`--connect` to use DNS seeds:
 
 ```bash
 ./blkd \
@@ -96,7 +109,7 @@ Sync against a known `blackmored` v29.x peer first using `--connect`, or omit `-
   --debuglevel=info,SYNC=debug,CHAN=debug
 ```
 
-### Mainnet
+### Mainnet (Required for PoS Validation)
 
 ```bash
 ./blkd \
@@ -105,6 +118,7 @@ Sync against a known `blackmored` v29.x peer first using `--connect`, or omit `-
   --rpcpass=blkpass \
   --rpclisten=127.0.0.1:15715 \
   --notls \
+  --txindex \
   --connect=<blackmored-ip>:15714 \
   --debuglevel=info,SYNC=debug,CHAN=debug
 ```
@@ -112,6 +126,10 @@ Sync against a known `blackmored` v29.x peer first using `--connect`, or omit `-
 ---
 
 ## 5. Inspect RPC Output and Compare Against `blackmored`
+
+The examples below use the testnet RPC port `25715`; substitute `15715` for
+mainnet. Use a mainnet height above `10001` (e.g. `HEIGHT=10001`) to inspect a
+PoS block's `flags`, `modifier`, and `signature`.
 
 ### Chain status
 
@@ -125,7 +143,7 @@ curl -s --user blk:blkpass \
 ### Block header and Blackcoin PoS metadata
 
 ```bash
-HEIGHT=1000
+HEIGHT=10001   # use a mainnet height > 10000 to inspect a PoS block
 HASH=$(curl -s --user blk:blkpass \
   --data-binary "{\"jsonrpc\":\"1.0\",\"id\":\"1\",\"method\":\"getblockhash\",\"params\":[$HEIGHT]}" \
   http://127.0.0.1:25715/ | jq -r .result)
