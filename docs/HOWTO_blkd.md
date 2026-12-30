@@ -106,7 +106,7 @@ Sync against a known `blackmored` v29.x peer using `--connect`, or omit
   --notls \
   --txindex \
   --connect=<blackmored-ip>:25714 \
-  --debuglevel=info,SYNC=debug,CHAN=debug
+  --debuglevel=SYNC=debug,CHAN=debug
 ```
 
 ### Mainnet (Required for PoS Validation)
@@ -120,7 +120,7 @@ Sync against a known `blackmored` v29.x peer using `--connect`, or omit
   --notls \
   --txindex \
   --connect=<blackmored-ip>:15714 \
-  --debuglevel=info,SYNC=debug,CHAN=debug
+  --debuglevel=SYNC=debug,CHAN=debug
 ```
 
 ---

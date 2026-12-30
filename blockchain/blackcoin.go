@@ -166,14 +166,18 @@ func checkBlackcoinHeaderSanity(header *wire.BlockHeader, params *chaincfg.Param
 			return ruleError(ErrUnexpectedDifficulty,
 				"PoS header rejected on network without PosLimit")
 		}
-		// Context-free bound uses PosLimit (matching HasValidProofOfWork in
-		// blackcoin-more v29.x-dev); contextual validation enforces the exact
-		// V2 PosLimitV2 target once prevNode's timestamp is known.
+		// Context-free bound uses PosLimit (and allows PowLimit on regtest
+		// where GetNextBlackcoinTargetRequired returns 0x207fffff).
+		maxPosTarget := posLimit
+		if params.PoWNoRetargeting && params.PowLimit != nil &&
+			params.PowLimit.Cmp(maxPosTarget) > 0 {
+			maxPosTarget = params.PowLimit
+		}
 		target := CompactToBig(header.Bits)
-		if target.Sign() <= 0 || target.Cmp(posLimit) > 0 {
+		if target.Sign() <= 0 || target.Cmp(maxPosTarget) > 0 {
 			return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
 				"PoS header target difficulty %064x exceeds PosLimit %064x",
-				target, posLimit))
+				target, maxPosTarget))
 		}
 		if params.Blackcoin.IsProtocolV2(header.Timestamp.Unix()) &&
 			!CheckStakeBlockTimestamp(header.Timestamp.Unix(), params) {

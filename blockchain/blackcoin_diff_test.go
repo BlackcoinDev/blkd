@@ -220,3 +220,119 @@ func TestBlackmoreRegtestDifferential(t *testing.T) {
 		}
 	}
 }
+
+func TestBlackmoreRegtestPoSDifferential(t *testing.T) {
+	raw, err := os.ReadFile("testdata/blackmore_regtest_pos_diff.json")
+	if err != nil {
+		t.Fatalf("read PoS differential fixture: %v", err)
+	}
+	var fx struct {
+		Source     string `json:"source"`
+		PosHeights []int  `json:"posHeights"`
+		Blocks     []struct {
+			Height     int32  `json:"height"`
+			Hash       string `json:"hash"`
+			HeaderHex  string `json:"headerHex"`
+			BlockHex   string `json:"blockHex"`
+			MerkleRoot string `json:"merkleRoot"`
+			Bits       string `json:"bits"`
+			Flags      string `json:"flags"`
+			Modifier   string `json:"modifier"`
+			Signature  string `json:"signature"`
+			Time       int64  `json:"time"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal PoS differential fixture: %v", err)
+	}
+	if len(fx.PosHeights) == 0 {
+		t.Fatalf("fixture contains no PoS blocks")
+	}
+
+	params := &chaincfg.RegressionNetParams
+	db, err := database.Create("ffldb", t.TempDir(), params.Net)
+	if err != nil {
+		t.Fatalf("database.Create: %v", err)
+	}
+	defer db.Close()
+
+	chain, err := New(&Config{
+		DB:          db,
+		ChainParams: params,
+		Checkpoints: params.Checkpoints,
+		TimeSource:  NewMedianTime(),
+	})
+	if err != nil {
+		t.Fatalf("blockchain.New: %v", err)
+	}
+
+	// Pass 1: headers-first validation through ProcessBlockHeader (exercises
+	// checkBlackcoinHeaderSanity and CheckBlockHeaderContext for PoS heights
+	// 154, 161 (1b00ffff), 162 (207fffff), and 163-165).
+	for _, bFx := range fx.Blocks {
+		if bFx.Height == 0 {
+			continue
+		}
+		hdrBytes, err := hex.DecodeString(bFx.HeaderHex)
+		if err != nil {
+			t.Fatalf("height %d decode headerHex: %v", bFx.Height, err)
+		}
+		var hdr wire.BlockHeader
+		if err := hdr.Deserialize(bytes.NewReader(hdrBytes)); err != nil {
+			t.Fatalf("height %d deserialize header: %v", bFx.Height, err)
+		}
+		if bFx.Flags == "proof-of-stake" {
+			hdr.Flags = wire.BlockProofOfStake
+		}
+		if _, err := chain.ProcessBlockHeader(&hdr, BFNone, false); err != nil {
+			t.Fatalf("height %d ProcessBlockHeader failed (flags=%s bits=%s): %v",
+				bFx.Height, bFx.Flags, bFx.Bits, err)
+		}
+	}
+
+	// Pass 2: full block validation through ProcessBlock (exercises
+	// CheckProofOfStake, coinstake input-0 verification, OP_RETURN SignKey,
+	// block signature verification, and rolling stake modifier parity).
+	for _, bFx := range fx.Blocks {
+		blkBytes, err := hex.DecodeString(bFx.BlockHex)
+		if err != nil {
+			t.Fatalf("height %d decode blockHex: %v", bFx.Height, err)
+		}
+		blk, err := btcutil.NewBlockFromBytes(blkBytes)
+		if err != nil {
+			t.Fatalf("height %d NewBlockFromBytes: %v", bFx.Height, err)
+		}
+		if blk.Hash().String() != bFx.Hash {
+			t.Fatalf("height %d hash=%s, want %s", bFx.Height, blk.Hash(), bFx.Hash)
+		}
+		if bFx.Height > 0 {
+			isMain, isOrphan, err := chain.ProcessBlock(blk, BFNone)
+			if err != nil {
+				t.Fatalf("height %d ProcessBlock failed (flags=%s): %v", bFx.Height, bFx.Flags, err)
+			}
+			if !isMain || isOrphan {
+				t.Fatalf("height %d ProcessBlock got isMain=%v isOrphan=%v", bFx.Height, isMain, isOrphan)
+			}
+		}
+
+		wantPoS := bFx.Flags == "proof-of-stake"
+		if blk.MsgBlock().IsProofOfStake() != wantPoS {
+			t.Fatalf("height %d IsProofOfStake=%v, want %v", bFx.Height, blk.MsgBlock().IsProofOfStake(), wantPoS)
+		}
+		if wantPoS && hex.EncodeToString(blk.MsgBlock().Signature) != bFx.Signature {
+			t.Fatalf("height %d PoS block signature mismatch", bFx.Height)
+		}
+
+		h, _ := chainhash.NewHashFromStr(bFx.Hash)
+		isPoS, mod, err := chain.BlackcoinBlockMeta(h)
+		if err != nil {
+			t.Fatalf("height %d BlackcoinBlockMeta: %v", bFx.Height, err)
+		}
+		if isPoS != wantPoS {
+			t.Fatalf("height %d node isPoS=%v, want %v", bFx.Height, isPoS, wantPoS)
+		}
+		if mod.String() != bFx.Modifier {
+			t.Fatalf("height %d stakeModifier mismatch:\n got: %s\nwant: %s", bFx.Height, mod, bFx.Modifier)
+		}
+	}
+}

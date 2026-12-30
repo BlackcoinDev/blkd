@@ -787,6 +787,10 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 				if params.Blackcoin.IsProtocolV2(prevNode.Timestamp()) {
 					posLimit = params.Blackcoin.PosLimitV2
 				}
+				if params.PoWNoRetargeting && params.PowLimit != nil &&
+					params.PowLimit.Cmp(posLimit) > 0 {
+					posLimit = params.PowLimit
+				}
 				if target.Sign() <= 0 || target.Cmp(posLimit) > 0 {
 					return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
 						"PoS header target %064x exceeds limit %064x at height %d",

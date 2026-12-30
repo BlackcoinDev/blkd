@@ -724,10 +724,10 @@ func (sp *serverPeer) OnTx(_ *peer.Peer, msg *wire.MsgTx) {
 
 // OnBlock is invoked when a peer receives a block bitcoin message.  It
 // blocks until the bitcoin block has been fully processed.
-func (sp *serverPeer) OnBlock(_ *peer.Peer, msg *wire.MsgBlock, buf []byte) {
-	// Convert the raw MsgBlock to a btcutil.Block which provides some
-	// convenience methods and things such as hash caching.
-	block := btcutil.NewBlockFromBlockAndBytes(msg, buf)
+func (sp *serverPeer) OnBlock(_ *peer.Peer, msg *wire.MsgBlock, _ []byte) {
+	// buf carries the 84-byte wire header (with nFlags), whereas btcutil.Block
+	// expects 80-byte disk format (without nFlags) for tx offsets and DB storage.
+	block := btcutil.NewBlock(msg)
 
 	// Add the block to the known inventory for the peer.
 	iv := wire.NewInvVect(wire.InvTypeBlock, block.Hash())

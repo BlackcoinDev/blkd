@@ -1199,8 +1199,8 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 				sm.headerSource = peer
 			}
 			log.Warnf("Received block header from peer %v "+
-				"failed header verification -- disconnecting",
-				peer.Addr())
+				"failed header verification (%v) -- disconnecting",
+				peer.Addr(), err)
 			peer.Disconnect()
 			return
 		}
