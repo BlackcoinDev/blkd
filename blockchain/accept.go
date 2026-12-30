@@ -70,20 +70,25 @@ func (b *BlockChain) maybeAcceptBlock(block *btcutil.Block, flags BehaviorFlags)
 	// node would overwrite the index entry, orphaning the pointer held by
 	// bestHeader's chainView and breaking Contains checks.
 	newNode := b.index.LookupNode(block.Hash())
+	bodyIsPoS := block.MsgBlock().IsProofOfStake()
 	if newNode != nil {
-		// Clear any unauthenticated PoS flag copied from an earlier wire
-		// header before the full block body is validated; connectBlock
-		// writes the authoritative flag and stake modifier once valid.
+		// Derive the PoS flag from the actual block body (overwriting any
+		// unauthenticated wire header flag) so unconnected side-chain blocks
+		// keep their true type for child retargeting; connectBlock later
+		// writes the authoritative stake modifier.
 		if !b.index.NodeStatus(newNode).KnownValid() &&
 			!b.index.NodeStatus(newNode).HaveData() {
-			b.index.SetBlackcoinMeta(newNode, false, zeroHash)
+			b.index.SetBlackcoinMeta(newNode, bodyIsPoS, zeroHash)
 		}
 		b.index.SetStatusFlags(newNode, statusDataStored)
 	} else {
 		blockHeader := &block.MsgBlock().Header
 		newNode = newBlockNode(blockHeader, prevNode)
-		// Do not trust wire header PoS flag; derive it from the block body.
-		newNode.flags &^= wire.BlockProofOfStake
+		if bodyIsPoS {
+			newNode.flags |= wire.BlockProofOfStake
+		} else {
+			newNode.flags &^= wire.BlockProofOfStake
+		}
 		newNode.status = statusDataStored | statusHeaderStored
 		b.index.AddNode(newNode)
 	}

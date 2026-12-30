@@ -285,6 +285,10 @@ func TestBlackcoinReviewRegressions(t *testing.T) {
 	if err := checkBlackcoinHeaderSanity(easyTestPoS, testParams, tsTest, BFNone, 3056000); err == nil {
 		t.Fatalf("testnet PoS header with target > PosLimit must be rejected even when < PowLimit")
 	}
+	// Legacy params without PosLimit must reject PoS headers without panicking.
+	if err := checkBlackcoinHeaderSanity(easyTestPoS, &chaincfg.SimNetParams, tsTest, BFNone, 1); err == nil {
+		t.Fatalf("PoS header on network without PosLimit must be rejected")
+	}
 
 	// 2. SetBlackcoinMeta clears stale PoS flag for PoW blocks and marks dirty.
 	bi := newBlockIndex(nil, params)
