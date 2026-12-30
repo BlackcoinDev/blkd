@@ -38,8 +38,8 @@ const (
 	DefaultTrickleInterval = 10 * time.Second
 
 	// MinAcceptableProtocolVersion is the lowest protocol version that a
-	// connected peer may support.
-	MinAcceptableProtocolVersion = wire.MultipleAddressVersion
+	// connected peer may support (Blackcoin More requires 70016).
+	MinAcceptableProtocolVersion = wire.MinPeerProtocolVersion
 
 	// outputBufferSize is the number of elements the output channels use.
 	outputBufferSize = 50

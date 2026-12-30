@@ -15,8 +15,9 @@ import (
 
 const (
 	// MaxDataCarrierSize is the maximum number of bytes allowed in pushed
-	// data to be considered a nulldata transaction
-	MaxDataCarrierSize = 80
+	// data to be considered a nulldata transaction (Blackcoin More allows
+	// 220 bytes of data, +1 for OP_RETURN, +2 for pushdata = 223).
+	MaxDataCarrierSize = 220
 
 	// StandardVerifyFlags are the script flags which are used when
 	// executing transaction scripts to enforce additional checks which

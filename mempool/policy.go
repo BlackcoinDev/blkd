@@ -42,12 +42,10 @@ const (
 	// (1 + 15*74 + 3) + (15*34 + 3) + 23 = 1650
 	maxStandardSigScriptSize = 1650
 
-	// DefaultMinRelayTxFee is the minimum fee in satoshi that is required
-	// for a transaction to be treated as free for relay and mining
-	// purposes.  It is also used to help determine if a transaction is
-	// considered dust and as a base for calculating minimum required fees
-	// for larger transactions.  This value is in Satoshi/1000 bytes.
-	DefaultMinRelayTxFee = btcutil.Amount(1000)
+	// DefaultMinRelayTxFee is the minimum fee in satoshi per 1000 vB required
+	// for a transaction to be relayed and accepted into the mempool.
+	// Blackcoin More sets DEFAULT_MIN_RELAY_TX_FEE == TX_FEE_PER_KB (100000).
+	DefaultMinRelayTxFee = btcutil.Amount(blockchain.BlackcoinTxFeePerKB)
 
 	// maxStandardMultiSigKeys is the maximum number of public keys allowed
 	// in a multi-signature transaction output script for it to be
@@ -59,23 +57,14 @@ const (
 // transaction with the passed serialized size to be accepted into the memory
 // pool and relayed.
 func calcMinRequiredTxRelayFee(serializedSize int64, minRelayTxFee btcutil.Amount) int64 {
-	// Calculate the minimum fee for a transaction to be allowed into the
-	// mempool and relayed by scaling the base fee (which is the minimum
-	// free transaction relay fee).  minRelayTxFee is in Satoshi/kB so
-	// multiply by serializedSize (which is in bytes) and divide by 1000 to
-	// get minimum Satoshis.
-	minFee := (serializedSize * int64(minRelayTxFee)) / 1000
-
-	if minFee == 0 && minRelayTxFee > 0 {
-		minFee = int64(minRelayTxFee)
+	if serializedSize <= 0 || minRelayTxFee <= 0 {
+		return 0
 	}
-
-	// Set the minimum fee to the maximum possible value if the calculated
-	// fee is not in the valid range for monetary amounts.
-	if minFee < 0 || minFee > btcutil.MaxSatoshi {
-		minFee = btcutil.MaxSatoshi
+	// Ceiling division matching Blackcoin More's CFeeRate::GetFeeChecked().
+	minFee := (serializedSize*int64(minRelayTxFee) + 999) / 1000
+	if minFee < 0 || minFee > blockchain.MaxBlackcoinMoney {
+		return blockchain.MaxBlackcoinMoney
 	}
-
 	return minFee
 }
 

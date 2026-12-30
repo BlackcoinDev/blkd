@@ -83,6 +83,11 @@ type Config struct {
 	// chain tip within the best chain.
 	MedianTimePast func() time.Time
 
+	// AdjustedTime optionally returns the network-adjusted wall clock time
+	// used for Blackcoin FutureDrift and mempool fee-rule checks. When nil,
+	// time.Now is used.
+	AdjustedTime func() time.Time
+
 	// CalcSequenceLock defines the function to use in order to generate
 	// the current sequence lock for the given transaction using the passed
 	// utxo view.
@@ -1377,9 +1382,15 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 		return nil, err
 	}
 
-	// A standalone transaction must not be a coinbase transaction.
+	// A standalone transaction must not be a coinbase or coinstake transaction.
 	if blockchain.IsCoinBase(tx) {
 		str := fmt.Sprintf("transaction is an individual coinbase %v",
+			txHash)
+
+		return nil, txRuleError(wire.RejectInvalid, str)
+	}
+	if blockchain.IsCoinStake(tx) {
+		str := fmt.Sprintf("transaction is an individual coinstake %v",
 			txHash)
 
 		return nil, txRuleError(wire.RejectInvalid, str)
@@ -1392,6 +1403,23 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 	nextBlockHeight := bestHeight + 1
 
 	medianTimePast := mp.cfg.MedianTimePast()
+	now := time.Now()
+	if mp.cfg.AdjustedTime != nil {
+		now = mp.cfg.AdjustedTime()
+	}
+	nowUnix := now.Unix()
+
+	// Reject transactions whose serialized v1 timestamp exceeds FutureDrift.
+	if wire.HasTxTimestamp(tx.MsgTx().Version) && !tx.MsgTx().Timestamp.IsZero() {
+		if ts := tx.MsgTx().Timestamp.Unix(); ts > 0 {
+			maxTs := blockchain.FutureDrift(bestHeight, nowUnix, mp.cfg.ChainParams)
+			if ts > maxTs {
+				return nil, txRuleError(wire.RejectNonstandard, fmt.Sprintf(
+					"transaction timestamp %d exceeds FutureDrift limit %d",
+					ts, maxTs))
+			}
+		}
+	}
 
 	// The transaction may not use any of the same outputs as other
 	// transactions already in the pool as that would ultimately result in
@@ -1468,8 +1496,15 @@ func (mp *TxPool) checkMempoolAcceptance(tx *btcutil.Tx,
 	//
 	// NOTE: this check must be performed before `validateStandardness` to
 	// make sure a nil entry is not returned from `utxoView.LookupEntry`.
-	txFee, err := blockchain.CheckTransactionInputs(
-		tx, nextBlockHeight, utxoView, mp.cfg.ChainParams,
+	// Match blackcoin-more AcceptToMemoryPool: mempool txs target the next
+	// block, whose timestamp must be > tip time and normally >= now.
+	mempoolBlockTime := nowUnix
+	if mtp := medianTimePast.Unix(); mtp+1 > mempoolBlockTime {
+		mempoolBlockTime = mtp + 1
+	}
+
+	txFee, err := blockchain.CheckBlackcoinTransactionInputs(
+		tx, nextBlockHeight, utxoView, mp.cfg.ChainParams, mempoolBlockTime,
 	)
 	if err != nil {
 		if cerr, ok := err.(blockchain.RuleError); ok {
@@ -1694,6 +1729,35 @@ func (mp *TxPool) validateRelayFeeMet(tx *btcutil.Tx, txFee, txSize int64,
 	// transaction does not exceed 1000 less than the reserved space for
 	// high-priority transactions, don't require a fee for it.
 	minFee := calcMinRequiredTxRelayFee(txSize, mp.cfg.Policy.MinRelayTxFee)
+	if mp.cfg.ChainParams.Blackcoin.PosLimit != nil {
+		nowUnix := time.Now().Unix()
+		if mp.cfg.AdjustedTime != nil {
+			nowUnix = mp.cfg.AdjustedTime().Unix()
+		}
+		mempoolBlockTime := nowUnix
+		if mtp := mp.cfg.MedianTimePast().Unix(); mtp+1 > mempoolBlockTime {
+			mempoolBlockTime = mtp + 1
+		}
+		ruleTime := mempoolBlockTime
+		if !mp.cfg.ChainParams.Blackcoin.IsProtocolV3_2(mempoolBlockTime) &&
+			wire.HasTxTimestamp(tx.MsgTx().Version) && !tx.MsgTx().Timestamp.IsZero() {
+			if ts := tx.MsgTx().Timestamp.Unix(); ts > 0 {
+				ruleTime = ts
+			}
+		}
+		if mp.cfg.ChainParams.Blackcoin.IsProtocolV3_1(ruleTime) {
+			consensusMin := blockchain.CalcBlackcoinMinFee(tx, ruleTime, mp.cfg.ChainParams)
+			if consensusMin > minFee {
+				minFee = consensusMin
+			}
+		}
+		if txFee < minFee {
+			return txRuleError(wire.RejectInsufficientFee, fmt.Sprintf(
+				"transaction %v has %d fees which is under the required amount of %d",
+				txHash, txFee, minFee))
+		}
+		return nil
+	}
 
 	if txSize >= (DefaultBlockPrioritySize-1000) && txFee < minFee {
 		str := fmt.Sprintf("transaction %v has %d fees which is under "+
