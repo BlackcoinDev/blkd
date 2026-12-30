@@ -73,13 +73,15 @@ go test -run "TestHelp|TestBlackcoinRPC" .
 
 ### Network Ports
 
-| Network | P2P Port | Suggested Local RPC Port |
-|---------|----------|--------------------------|
-| Mainnet | `15714`  | `15715`                  |
-| Testnet | `25714`  | `25715`                  |
-| Regtest | `35714`  | `35715`                  |
+| Network | P2P Port | Default RPC Port |
+|---------|----------|------------------|
+| Mainnet | `15714`  | `15715`          |
+| Testnet | `25714`  | `25715`          |
+| Regtest | `35714`  | `35715`          |
 
-> **Note:** `blkd`'s upstream default `--rpclisten` port is still `8334` (mainnet) / `18334` (testnet), so pass `--rpclisten` explicitly as shown below.
+> **Note:** `blkd` defaults to `~/.blkd` (`blkd.conf`) and Blackcoin's RPC
+> ports (`15715` / `25715` / `35715`). The examples below pass `--datadir` and
+> `--rpclisten` explicitly to isolate test syncs.
 
 > `--datadir` is namespaced by network internally: the paths used below become
 > `$HOME/.blkd-testnet/testnet` and `$HOME/.blkd-mainnet/mainnet`.

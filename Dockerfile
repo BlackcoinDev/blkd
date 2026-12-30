@@ -1,18 +1,18 @@
-# This Dockerfile builds btcd from source and creates a small (55 MB) docker container based on alpine linux.
+# This Dockerfile builds blkd from source and creates a small (55 MB) docker container based on alpine linux.
 #
-# Clone this repository and run the following command to build and tag a fresh btcd amd64 container:
+# Clone this repository and run the following command to build and tag a fresh blkd amd64 container:
 #
-# docker build . -t yourregistry/btcd
+# docker build . -t yourregistry/blkd
 #
 # You can use the following command to build an arm64v8 container:
 #
-# docker build . -t yourregistry/btcd --platform linux/arm64 --build-arg ARCH=arm64v8
+# docker build . -t yourregistry/blkd --platform linux/arm64 --build-arg ARCH=arm64v8
 #
 # For more information how to use this docker image visit:
-# https://github.com/btcsuite/btcd/tree/master/docs
+# https://github.com/BlackcoinDev/blkd/tree/blackcoin/docs
 #
-# 8333  Mainnet Bitcoin peer-to-peer port
-# 8334  Mainet RPC port
+# 15714 Mainnet Blackcoin peer-to-peer port
+# 15715 Mainnet RPC port
 
 ARG ARCH=amd64
 # using the SHA256 instead of tags
@@ -34,14 +34,16 @@ RUN set -ex \
   && if [ "${ARCH}" = "arm32v7" ]; then export GOARCH=arm; fi \
   && if [ "${ARCH}" = "arm64v8" ]; then export GOARCH=arm64; fi \
   && echo "Compiling for $GOARCH" \
-  && go build -v -o /out/ . ./cmd/...
+  && go build -v -o /out/blkd . \
+  && go build -v -o /out/blkctl ./cmd/btcctl \
+  && go build -v -o /out/ ./cmd/addblock ./cmd/findcheckpoint ./cmd/gencerts
 
 FROM $ARCH/alpine:3.24
 
 COPY --from=build-container /out/ /bin/
 
-VOLUME ["/root/.btcd"]
+VOLUME ["/root/.blkd"]
 
-EXPOSE 8333 8334
+EXPOSE 15714 15715
 
-ENTRYPOINT ["btcd"]
+ENTRYPOINT ["blkd"]

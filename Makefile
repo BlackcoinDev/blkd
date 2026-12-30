@@ -64,26 +64,26 @@ goimports:
 #? build: Build all binaries, place them in project directory
 build:
 	@$(call print, "Building all binaries")
-	$(GOBUILD) $(PKG)
-	$(GOBUILD) $(PKG)/cmd/btcctl
+	$(GOBUILD) -o blkd $(PKG)
+	$(GOBUILD) -o blkctl $(PKG)/cmd/btcctl
 	$(GOBUILD) $(PKG)/cmd/gencerts
 	$(GOBUILD) $(PKG)/cmd/findcheckpoint
 	$(GOBUILD) $(PKG)/cmd/addblock
 
-#? install: Install all binaries, place them in $GOPATH/bin
+#? install: Install all binaries, place them in $GO_BIN
 install:
 	@$(call print, "Installing all binaries")
-	$(GOINSTALL) $(PKG)
-	$(GOINSTALL) $(PKG)/cmd/btcctl
+	$(GOBUILD) -o $(GO_BIN)/blkd $(PKG)
+	$(GOBUILD) -o $(GO_BIN)/blkctl $(PKG)/cmd/btcctl
 	$(GOINSTALL) $(PKG)/cmd/gencerts
 	$(GOINSTALL) $(PKG)/cmd/findcheckpoint
 	$(GOINSTALL) $(PKG)/cmd/addblock
 
-#? release-install: Install btcd and btcctl release binaries, place them in $GOBIN
+#? release-install: Install blkd and blkctl release binaries, place them in $GO_BIN
 release-install:
-	@$(call print, "Installing btcd and btcctl release binaries")
-	env CGO_ENABLED=0 $(GOINSTALL) -trimpath -ldflags="-s -w -buildid=" $(PKG)
-	env CGO_ENABLED=0 $(GOINSTALL) -trimpath -ldflags="-s -w -buildid=" $(PKG)/cmd/btcctl
+	@$(call print, "Installing blkd and blkctl release binaries")
+	env CGO_ENABLED=0 $(GOBUILD) -trimpath -ldflags="-s -w -buildid=" -o $(GO_BIN)/blkd $(PKG)
+	env CGO_ENABLED=0 $(GOBUILD) -trimpath -ldflags="-s -w -buildid=" -o $(GO_BIN)/blkctl $(PKG)/cmd/btcctl
 
 # =======
 # TESTING
@@ -184,7 +184,7 @@ check-go-versions:
 
 #? help: Get more info on make commands
 help: Makefile
-	@echo " Choose a command run in btcd:"
+	@echo " Choose a command run in blkd:"
 	@sed -n 's/^#?//p' $< | column -t -s ':' |  sort | sed -e 's/^/ /'
 
 .PHONY: help

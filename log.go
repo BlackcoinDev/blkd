@@ -60,7 +60,7 @@ var (
 	amgrLog = backendLog.Logger("AMGR")
 	cmgrLog = backendLog.Logger("CMGR")
 	bcdbLog = backendLog.Logger("BCDB")
-	btcdLog = backendLog.Logger("BTCD")
+	btcdLog = backendLog.Logger("BLKD")
 	chanLog = backendLog.Logger("CHAN")
 	discLog = backendLog.Logger("DISC")
 	indxLog = backendLog.Logger("INDX")
@@ -97,7 +97,7 @@ var subsystemLoggers = map[string]btclog.Logger{
 	"AMGR":                amgrLog,
 	"CMGR":                cmgrLog,
 	"BCDB":                bcdbLog,
-	"BTCD":                btcdLog,
+	"BLKD":                btcdLog,
 	"CHAN":                chanLog,
 	"DISC":                discLog,
 	"INDX":                indxLog,

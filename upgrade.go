@@ -167,9 +167,7 @@ func upgradeDataPaths() error {
 
 // doUpgrades performs upgrades to btcd as new versions require it.
 func doUpgrades() error {
-	err := upgradeDBPaths()
-	if err != nil {
-		return err
-	}
-	return upgradeDataPaths()
+	// blkd uses its own application data directory and must not migrate or
+	// remove an existing Bitcoin btcd directory (~/.btcd).
+	return nil
 }

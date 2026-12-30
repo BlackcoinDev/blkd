@@ -1,8 +1,8 @@
 # Update
 
-* Run the following commands to update btcd, all dependencies, and install it:
+* Run the following commands to update blkd and rebuild the binaries:
 
 ```bash
-cd $GOPATH/src/github.com/btcsuite/btcd
-git pull && go install -v . ./cmd/...
+cd blkd
+git pull && make build
 ```

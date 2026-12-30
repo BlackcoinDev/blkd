@@ -31,14 +31,14 @@ func main() {
 		},
 	}
 
-	// Connect to local btcd RPC server using websockets.
-	btcdHomeDir := btcutil.AppDataDir("btcd", false)
-	certs, err := os.ReadFile(filepath.Join(btcdHomeDir, "rpc.cert"))
+	// Connect to local blkd RPC server using websockets.
+	blkdHomeDir := btcutil.AppDataDir("blkd", false)
+	certs, err := os.ReadFile(filepath.Join(blkdHomeDir, "rpc.cert"))
 	if err != nil {
 		log.Fatal(err)
 	}
 	connCfg := &rpcclient.ConnConfig{
-		Host:         "localhost:8334",
+		Host:         "localhost:15715",
 		Endpoint:     "ws",
 		User:         "yourrpcuser",
 		Pass:         "yourrpcpass",
