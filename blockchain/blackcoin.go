@@ -142,14 +142,15 @@ func checkBlackcoinHeaderSanity(header *wire.BlockHeader, params *chaincfg.Param
 
 	isPoS := header.Flags&wire.BlockProofOfStake != 0
 	if isPoS {
+		// Context-free bound uses PosLimit (matching HasValidProofOfWork in
+		// blackcoin-more v29.x-dev); contextual validation enforces the exact
+		// V2 PosLimitV2 target once prevNode's timestamp is known.
 		target := CompactToBig(header.Bits)
-		maxTarget := params.PowLimit
-		if params.Blackcoin.PosLimit.Cmp(maxTarget) > 0 {
-			maxTarget = params.Blackcoin.PosLimit
-		}
-		if target.Sign() <= 0 || target.Cmp(maxTarget) > 0 {
+		posLimit := params.Blackcoin.PosLimit
+		if target.Sign() <= 0 || target.Cmp(posLimit) > 0 {
 			return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
-				"PoS header target difficulty %064x out of range", target))
+				"PoS header target difficulty %064x exceeds PosLimit %064x",
+				target, posLimit))
 		}
 		if params.Blackcoin.IsProtocolV2(header.Timestamp.Unix()) &&
 			!CheckStakeBlockTimestamp(header.Timestamp.Unix(), params) {

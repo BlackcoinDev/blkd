@@ -283,7 +283,7 @@ func createCoinbaseTx(params *chaincfg.Params, coinbaseScript []byte,
 		Sequence:        wire.MaxTxInSequenceNum,
 	})
 	tx.AddTxOut(&wire.TxOut{
-		Value:    blockchain.CalcBlockSubsidy(nextBlockHeight, params),
+		Value:    blockchain.CalcBlockSubsidyForType(nextBlockHeight, params, false),
 		PkScript: pkScript,
 	})
 	return btcutil.NewTx(tx), nil

@@ -256,9 +256,20 @@ func bip0030CheckNeeded(node *blockNode, params *chaincfg.Params) bool {
 //
 // At the target block generation rate for the main network, this is
 // approximately every 4 years.
+// CalcBlockSubsidy returns the block subsidy in satoshis for a PoW block.
+// On hybrid PoW/PoS networks like Blackcoin, callers computing PoS subsidies
+// must call CalcBlockSubsidyForType(height, chainParams, true) instead.
 func CalcBlockSubsidy(height int32, chainParams *chaincfg.Params) int64 {
+	return CalcBlockSubsidyForType(height, chainParams, false)
+}
+
+// CalcBlockSubsidyForType returns the block subsidy for either a PoW or PoS
+// block at the given height.
+func CalcBlockSubsidyForType(height int32, chainParams *chaincfg.Params,
+	isProofOfStake bool) int64 {
+
 	if chainParams.Blackcoin.PosLimit != nil {
-		return CalcBlackcoinBlockSubsidy(false)
+		return CalcBlackcoinBlockSubsidy(isProofOfStake)
 	}
 	if chainParams.SubsidyReductionInterval == 0 {
 		return baseSubsidy
@@ -771,11 +782,23 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 						header.Bits, expectedBits))
 				}
 			}
-			if isPoS && !PermittedDifficultyTransition(
-				params, blockHeight, prevNode.Bits(), header.Bits) {
-				return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
-					"PoS difficulty transition %08x -> %08x at height %d not permitted",
-					prevNode.Bits(), header.Bits, blockHeight))
+			if isPoS {
+				target := CompactToBig(header.Bits)
+				posLimit := params.Blackcoin.PosLimit
+				if params.Blackcoin.IsProtocolV2(prevNode.Timestamp()) {
+					posLimit = params.Blackcoin.PosLimitV2
+				}
+				if target.Sign() <= 0 || target.Cmp(posLimit) > 0 {
+					return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+						"PoS header target %064x exceeds limit %064x at height %d",
+						target, posLimit, blockHeight))
+				}
+				if !PermittedDifficultyTransition(
+					params, blockHeight, prevNode.Bits(), header.Bits) {
+					return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+						"PoS difficulty transition %08x -> %08x at height %d not permitted",
+						prevNode.Bits(), header.Bits, blockHeight))
+				}
 			}
 			if bc, ok := c.(*BlockChain); ok {
 				if bc.bestChain.Height()-blockHeight >= params.Blackcoin.MaxReorganizationDepth {

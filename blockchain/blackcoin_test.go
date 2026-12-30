@@ -264,9 +264,26 @@ func TestBlackcoinKernelHashAndUtxoSerialization(t *testing.T) {
 func TestBlackcoinReviewRegressions(t *testing.T) {
 	params := &chaincfg.MainNetParams
 
-	// 1. CalcBlockSubsidy must return Blackcoin flat 10,000 BLK PoW subsidy.
+	// 1. CalcBlockSubsidy / CalcBlockSubsidyForType return PoW (10,000 BLK) and PoS (1.5 BLK).
 	if got := CalcBlockSubsidy(100, params); got != BlackcoinPoWSubsidy {
 		t.Fatalf("CalcBlockSubsidy=%d, want %d", got, BlackcoinPoWSubsidy)
+	}
+	if got := CalcBlockSubsidyForType(100, params, true); got != BlackcoinPoSSubsidy {
+		t.Fatalf("CalcBlockSubsidyForType(PoS)=%d, want %d", got, BlackcoinPoSSubsidy)
+	}
+
+	// 1b. PoS header bound must enforce PosLimit even when PosLimit < PowLimit (testnet).
+	testParams := &chaincfg.TestNet3Params
+	tsTest := NewMedianTime()
+	nowTest := tsTest.AdjustedTime().Unix() &^ 0xf
+	easyTestPoS := &wire.BlockHeader{
+		Version:   7,
+		Timestamp: time.Unix(nowTest, 0),
+		Bits:      BigToCompact(testParams.PowLimit), // easier than PosLimit on testnet
+		Flags:     wire.BlockProofOfStake,
+	}
+	if err := checkBlackcoinHeaderSanity(easyTestPoS, testParams, tsTest, BFNone, 3056000); err == nil {
+		t.Fatalf("testnet PoS header with target > PosLimit must be rejected even when < PowLimit")
 	}
 
 	// 2. SetBlackcoinMeta clears stale PoS flag for PoW blocks and marks dirty.

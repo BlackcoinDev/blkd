@@ -71,6 +71,13 @@ func (b *BlockChain) maybeAcceptBlock(block *btcutil.Block, flags BehaviorFlags)
 	// bestHeader's chainView and breaking Contains checks.
 	newNode := b.index.LookupNode(block.Hash())
 	if newNode != nil {
+		// Clear any unauthenticated PoS flag copied from an earlier wire
+		// header before the full block body is validated; connectBlock
+		// writes the authoritative flag and stake modifier once valid.
+		if !b.index.NodeStatus(newNode).KnownValid() &&
+			!b.index.NodeStatus(newNode).HaveData() {
+			b.index.SetBlackcoinMeta(newNode, false, zeroHash)
+		}
 		b.index.SetStatusFlags(newNode, statusDataStored)
 	} else {
 		blockHeader := &block.MsgBlock().Header
