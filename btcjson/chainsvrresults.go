@@ -790,7 +790,7 @@ type TxRawResult struct {
 	Vout          []Vout `json:"vout"`
 	BlockHash     string `json:"blockhash,omitempty"`
 	Confirmations uint64 `json:"confirmations,omitempty"`
-	Time          int64  `json:"time,omitempty"`
+	Time          *int64 `json:"time,omitempty"`
 	Blocktime     int64  `json:"blocktime,omitempty"`
 }
 
@@ -809,7 +809,7 @@ type SearchRawTransactionsResult struct {
 	Vout          []Vout       `json:"vout"`
 	BlockHash     string       `json:"blockhash,omitempty"`
 	Confirmations uint64       `json:"confirmations,omitempty"`
-	Time          int64        `json:"time,omitempty"`
+	Time          *int64       `json:"time,omitempty"`
 	Blocktime     int64        `json:"blocktime,omitempty"`
 }
 

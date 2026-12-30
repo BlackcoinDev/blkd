@@ -764,6 +764,22 @@ func msgTxUnixTime(mtx *wire.MsgTx) int64 {
 	return 0
 }
 
+// blackcoinTxRPCTime returns the JSON "time" value for a transaction matching
+// Blackcoin More (src/core_write.cpp:179-180, src/rpc/rawtransaction.cpp:76-78):
+// v1 transactions (int32(version) < 2) report their normalized serialized nTime
+// (including 0); v2+ transactions only report blocktime when confirmed.
+func blackcoinTxRPCTime(mtx *wire.MsgTx, blkHeader *wire.BlockHeader) *int64 {
+	if wire.HasTxTimestamp(mtx.Version) {
+		t := msgTxUnixTime(mtx)
+		return &t
+	}
+	if blkHeader != nil {
+		t := blkHeader.Timestamp.Unix()
+		return &t
+	}
+	return nil
+}
+
 // createTxRawResult converts the passed transaction and associated parameters
 // to a raw transaction JSON object.
 func createTxRawResult(chainParams *chaincfg.Params, mtx *wire.MsgTx,
@@ -786,20 +802,10 @@ func createTxRawResult(chainParams *chaincfg.Params, mtx *wire.MsgTx,
 		Vout:     createVoutList(mtx, chainParams, nil),
 		Version:  uint32(mtx.Version),
 		LockTime: mtx.LockTime,
-	}
-
-	// Blackcoin More (src/core_write.cpp:179-180, src/rpc/rawtransaction.cpp:76-78):
-	// v1 transactions (int32(version) < 2) report their serialized nTime in "time";
-	// v2+ transactions only set "time" to the block time when confirmed.
-	hasTxTime := wire.HasTxTimestamp(mtx.Version)
-	if hasTxTime {
-		txReply.Time = msgTxUnixTime(mtx)
+		Time:     blackcoinTxRPCTime(mtx, blkHeader),
 	}
 
 	if blkHeader != nil {
-		if !hasTxTime {
-			txReply.Time = blkHeader.Timestamp.Unix()
-		}
 		txReply.Blocktime = blkHeader.Timestamp.Unix()
 		txReply.BlockHash = blkHash
 		txReply.Confirmations = uint64(1 + chainHeight - blkHeight)
@@ -3484,11 +3490,10 @@ func handleSearchRawTransactions(s *rpcServer, cmd interface{}, closeChan <-chan
 			blkHeight = height
 		}
 
+		result.Time = blackcoinTxRPCTime(mtx, blkHeader)
+
 		// Add the block information to the result if there is any.
 		if blkHeader != nil {
-			// This is not a typo, they are identical in Bitcoin
-			// Core as well.
-			result.Time = blkHeader.Timestamp.Unix()
 			result.Blocktime = blkHeader.Timestamp.Unix()
 			result.BlockHash = blkHashStr
 			result.Confirmations = uint64(1 + best.Height - blkHeight)

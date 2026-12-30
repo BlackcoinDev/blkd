@@ -97,6 +97,7 @@ var helpDescsEnUS = map[string]string{
 	// TxRawDecodeResult help.
 	"txrawdecoderesult-txid":     "The hash of the transaction",
 	"txrawdecoderesult-version":  "The transaction version",
+	"txrawdecoderesult-time":     "The transaction time in seconds since 1 Jan 1970 GMT (only for v1 transactions)",
 	"txrawdecoderesult-locktime": "The transaction lock time",
 	"txrawdecoderesult-vin":      "The transaction inputs as JSON objects",
 	"txrawdecoderesult-vout":     "The transaction outputs as JSON objects",
@@ -254,6 +255,9 @@ var helpDescsEnUS = map[string]string{
 	"getblockverboseresult-nonce":             "The block nonce",
 	"getblockverboseresult-bits":              "The bits which represent the block difficulty",
 	"getblockverboseresult-difficulty":        "The proof-of-work difficulty as a multiple of the minimum difficulty",
+	"getblockverboseresult-flags":             "The block proof type (proof-of-stake or proof-of-work)",
+	"getblockverboseresult-modifier":          "The hex-encoded rolling stake modifier",
+	"getblockverboseresult-signature":         "The hex-encoded block signature (only for proof-of-stake blocks)",
 	"getblockverboseresult-previousblockhash": "The hash of the previous block",
 	"getblockverboseresult-nextblockhash":     "The hash of the next block (only if there is one)",
 	"getblockverboseresult-strippedsize":      "The size of the block without witness data",
@@ -287,6 +291,8 @@ var helpDescsEnUS = map[string]string{
 	"getblockheaderverboseresult-nonce":             "The block nonce",
 	"getblockheaderverboseresult-bits":              "The bits which represent the block difficulty",
 	"getblockheaderverboseresult-difficulty":        "The proof-of-work difficulty as a multiple of the minimum difficulty",
+	"getblockheaderverboseresult-flags":             "The block proof type (proof-of-stake or proof-of-work)",
+	"getblockheaderverboseresult-modifier":          "The hex-encoded rolling stake modifier",
 	"getblockheaderverboseresult-previousblockhash": "The hash of the previous block",
 	"getblockheaderverboseresult-nextblockhash":     "The hash of the next block (only if there is one)",
 

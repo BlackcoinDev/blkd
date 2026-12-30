@@ -103,8 +103,8 @@ func TestBlackcoinRPCTxTimestamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Time != txTime.Unix() || res.Blocktime != 0 {
-		t.Fatalf("v1 unconfirmed got time=%d blocktime=%d, want %d/0", res.Time, res.Blocktime, txTime.Unix())
+	if res.Time == nil || *res.Time != txTime.Unix() || res.Blocktime != 0 {
+		t.Fatalf("v1 unconfirmed got time=%v blocktime=%d, want %d/0", res.Time, res.Blocktime, txTime.Unix())
 	}
 
 	// v1 confirmed: time preserves nTime rather than being overwritten by blocktime.
@@ -112,28 +112,50 @@ func TestBlackcoinRPCTxTimestamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Time != txTime.Unix() || res.Blocktime != blkTime.Unix() {
-		t.Fatalf("v1 confirmed got time=%d blocktime=%d, want %d/%d", res.Time, res.Blocktime, txTime.Unix(), blkTime.Unix())
+	if res.Time == nil || *res.Time != txTime.Unix() || res.Blocktime != blkTime.Unix() {
+		t.Fatalf("v1 confirmed got time=%v blocktime=%d, want %d/%d", res.Time, res.Blocktime, txTime.Unix(), blkTime.Unix())
 	}
 
-	// v1 negative timestamp normalizes to 0.
+	// v1 zero/negative timestamp normalizes to 0 and still emits "time": 0 in JSON.
 	v1Neg := makeTx(1, time.Unix(-5, 0))
-	res, err = createTxRawResult(&chaincfg.MainNetParams, v1Neg, v1Neg.TxHash().String(), nil, "", 0, 0)
+	res, err = createTxRawResult(&chaincfg.MainNetParams, v1Neg, v1Neg.TxHash().String(), blkHdr, "abc", 10, 12)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Time != 0 {
-		t.Fatalf("v1 negative timestamp got time=%d, want 0", res.Time)
+	if res.Time == nil || *res.Time != 0 {
+		t.Fatalf("v1 negative timestamp got time=%v, want 0", res.Time)
+	}
+	rawV1Neg, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mV1Neg map[string]interface{}
+	if err := json.Unmarshal(rawV1Neg, &mV1Neg); err != nil {
+		t.Fatal(err)
+	}
+	if val, ok := mV1Neg["time"]; !ok || val != float64(0) {
+		t.Fatalf("TxRawResult for v1 zero/negative nTime must emit time:0, got %s", rawV1Neg)
 	}
 
-	// v2 unconfirmed: time omitted (0).
+	// v2 unconfirmed: time is nil and omitted from JSON.
 	v2 := makeTx(2, txTime)
 	res, err = createTxRawResult(&chaincfg.MainNetParams, v2, v2.TxHash().String(), nil, "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Time != 0 {
-		t.Fatalf("v2 unconfirmed got time=%d, want 0", res.Time)
+	if res.Time != nil {
+		t.Fatalf("v2 unconfirmed got time=%d, want nil", *res.Time)
+	}
+	rawV2, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mV2Unconf map[string]interface{}
+	if err := json.Unmarshal(rawV2, &mV2Unconf); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mV2Unconf["time"]; ok {
+		t.Fatalf("TxRawResult for unconfirmed v2 must omit time, got %s", rawV2)
 	}
 
 	// v2 confirmed: time equals blocktime.
@@ -141,8 +163,25 @@ func TestBlackcoinRPCTxTimestamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Time != blkTime.Unix() || res.Blocktime != blkTime.Unix() {
-		t.Fatalf("v2 confirmed got time=%d blocktime=%d, want %d/%d", res.Time, res.Blocktime, blkTime.Unix(), blkTime.Unix())
+	if res.Time == nil || *res.Time != blkTime.Unix() || res.Blocktime != blkTime.Unix() {
+		t.Fatalf("v2 confirmed got time=%v blocktime=%d, want %d/%d", res.Time, res.Blocktime, blkTime.Unix(), blkTime.Unix())
+	}
+
+	// SearchRawTransactionsResult uses the same shared blackcoinTxRPCTime helper.
+	srt := btcjson.SearchRawTransactionsResult{
+		Txid: "01",
+		Time: blackcoinTxRPCTime(v1Neg, blkHdr),
+	}
+	rawSRT, err := json.Marshal(srt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mSRT map[string]interface{}
+	if err := json.Unmarshal(rawSRT, &mSRT); err != nil {
+		t.Fatal(err)
+	}
+	if val, ok := mSRT["time"]; !ok || val != float64(0) {
+		t.Fatalf("SearchRawTransactionsResult for v1 zero/negative nTime must emit time:0, got %s", rawSRT)
 	}
 
 	// decoderawtransaction: v1 emits "time" (including 0); v2 omits "time".
