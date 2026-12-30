@@ -8,12 +8,16 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcjson"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/database"
+	_ "github.com/btcsuite/btcd/database/ffldb"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 )
@@ -218,5 +222,73 @@ func TestBlackcoinRPCTxTimestamps(t *testing.T) {
 	mV2 := decodeJSON(v2)
 	if _, ok := mV2["time"]; ok {
 		t.Fatalf("v2 decoderawtransaction must omit time, got %v", mV2)
+	}
+}
+
+func TestBlackcoinRPCGetBlockChainInfoHeadersAhead(t *testing.T) {
+	raw, err := os.ReadFile("blockchain/testdata/blackmore_regtest_diff.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fx struct {
+		Blocks []struct {
+			Height    int32  `json:"height"`
+			HeaderHex string `json:"headerHex"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+
+	params := &chaincfg.RegressionNetParams
+	db, err := database.Create("ffldb", t.TempDir(), params.Net)
+	if err != nil {
+		t.Fatalf("database.Create: %v", err)
+	}
+	defer db.Close()
+
+	chain, err := blockchain.New(&blockchain.Config{
+		DB:          db,
+		ChainParams: params,
+		Checkpoints: params.Checkpoints,
+		TimeSource:  blockchain.NewMedianTime(),
+	})
+	if err != nil {
+		t.Fatalf("blockchain.New: %v", err)
+	}
+
+	// Process headers 1..3 without connecting full blocks.
+	for _, b := range fx.Blocks {
+		if b.Height == 0 || b.Height > 3 {
+			continue
+		}
+		hb, err := hex.DecodeString(b.HeaderHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hdr wire.BlockHeader
+		if err := hdr.Deserialize(bytes.NewReader(hb)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chain.ProcessBlockHeader(&hdr, blockchain.BFNone, false); err != nil {
+			t.Fatalf("ProcessBlockHeader(%d): %v", b.Height, err)
+		}
+	}
+
+	oldCfg := cfg
+	cfg = &config{}
+	defer func() { cfg = oldCfg }()
+
+	srv := &rpcServer{cfg: rpcserverConfig{Chain: chain, ChainParams: params}}
+	res, err := handleGetBlockChainInfo(srv, nil, nil)
+	if err != nil {
+		t.Fatalf("handleGetBlockChainInfo: %v", err)
+	}
+	info, ok := res.(*btcjson.GetBlockChainInfoResult)
+	if !ok {
+		t.Fatalf("unexpected result type %T", res)
+	}
+	if info.Blocks != 0 || info.Headers != 3 {
+		t.Fatalf("got blocks=%d headers=%d, want blocks=0 headers=3", info.Blocks, info.Headers)
 	}
 }
