@@ -257,6 +257,9 @@ func bip0030CheckNeeded(node *blockNode, params *chaincfg.Params) bool {
 // At the target block generation rate for the main network, this is
 // approximately every 4 years.
 func CalcBlockSubsidy(height int32, chainParams *chaincfg.Params) int64 {
+	if chainParams.Blackcoin.PosLimit != nil {
+		return CalcBlackcoinBlockSubsidy(false)
+	}
 	if chainParams.SubsidyReductionInterval == 0 {
 		return baseSubsidy
 	}
@@ -747,20 +750,63 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 
 	fastAdd := flags&BFFastAdd == BFFastAdd
 	if !fastAdd {
-		// Ensure the difficulty specified in the block header matches
-		// the calculated difficulty based on the previous block and
-		// difficulty retarget rules.
-		expectedDifficulty, err := calcNextRequiredDifficulty(
-			prevNode, header.Timestamp, c,
-		)
-		if err != nil {
-			return err
-		}
-		blockDifficulty := header.Bits
-		if blockDifficulty != expectedDifficulty {
-			str := "block difficulty of %d is not the expected value of %d"
-			str = fmt.Sprintf(str, blockDifficulty, expectedDifficulty)
-			return ruleError(ErrUnexpectedDifficulty, str)
+		if params.Blackcoin.PosLimit != nil {
+			isPoS := header.Flags&wire.BlockProofOfStake != 0
+			if blockHeight > params.Blackcoin.LastPOWBlock && !isPoS {
+				return ruleError(ErrPoWRejected, fmt.Sprintf(
+					"proof-of-work header rejected after height %d",
+					params.Blackcoin.LastPOWBlock))
+			}
+			if blockHeight > params.Blackcoin.LastPOWBlock &&
+				!CheckStakeBlockTimestamp(header.Timestamp.Unix(), params) {
+				return ruleError(ErrBadCoinstakeTime,
+					"incorrect proof-of-stake header timestamp")
+			}
+			if prevBlockNode, ok := prevNode.(*blockNode); ok {
+				expectedBits := GetNextBlackcoinTargetRequired(
+					prevBlockNode, params, isPoS)
+				if header.Bits != expectedBits {
+					return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+						"header difficulty of %08x is not the expected value of %08x",
+						header.Bits, expectedBits))
+				}
+			}
+			if isPoS && !PermittedDifficultyTransition(
+				params, blockHeight, prevNode.Bits(), header.Bits) {
+				return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+					"PoS difficulty transition %08x -> %08x at height %d not permitted",
+					prevNode.Bits(), header.Bits, blockHeight))
+			}
+			if bc, ok := c.(*BlockChain); ok {
+				if bc.bestChain.Height()-blockHeight >= params.Blackcoin.MaxReorganizationDepth {
+					return ruleError(ErrMaxReorgDepth, fmt.Sprintf(
+						"forked header older than max reorganization depth at height %d",
+						blockHeight))
+				}
+				maxTime := FutureDrift(bc.bestChain.Height(),
+					bc.timeSource.AdjustedTime().Unix(), params)
+				if header.Timestamp.Unix() > maxTime {
+					return ruleError(ErrTimeTooNew, fmt.Sprintf(
+						"header timestamp %d exceeds FutureDrift limit %d",
+						header.Timestamp.Unix(), maxTime))
+				}
+			}
+		} else {
+			// Ensure the difficulty specified in the block header matches
+			// the calculated difficulty based on the previous block and
+			// difficulty retarget rules.
+			expectedDifficulty, err := calcNextRequiredDifficulty(
+				prevNode, header.Timestamp, c,
+			)
+			if err != nil {
+				return err
+			}
+			blockDifficulty := header.Bits
+			if blockDifficulty != expectedDifficulty {
+				str := "block difficulty of %d is not the expected value of %d"
+				str = fmt.Sprintf(str, blockDifficulty, expectedDifficulty)
+				return ruleError(ErrUnexpectedDifficulty, str)
+			}
 		}
 
 		// Ensure the timestamp for the block header is after the
@@ -1085,11 +1131,7 @@ func CheckBlackcoinTransactionInputs(tx *btcutil.Tx, txHeight int32,
 	msgTx := tx.MsgTx()
 	nTimeTx := txUnixTime(msgTx)
 	if nTimeTx == 0 && !wire.HasTxTimestamp(msgTx.Version) {
-		if nBlockTime != 0 {
-			nTimeTx = nBlockTime
-		} else {
-			nTimeTx = time.Now().Unix()
-		}
+		nTimeTx = nBlockTime
 	}
 
 	isV3_2 := nBlockTime != 0 && chainParams.Blackcoin.IsProtocolV3_2(nBlockTime)
@@ -1238,6 +1280,12 @@ func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, er
 //
 // This function MUST be called with the chain state lock held (for writes).
 func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, view *UtxoViewpoint, stxos *[]SpentTxOut) error {
+	return b.checkConnectBlockWithMeta(node, block, view, stxos, nil)
+}
+
+func (b *BlockChain) checkConnectBlockWithMeta(node *blockNode,
+	block *btcutil.Block, view *UtxoViewpoint, stxos *[]SpentTxOut,
+	parentMod *chainhash.Hash) error {
 	// If the side chain blocks end up in the database, a call to
 	// CheckBlockSanity should be done here in case a previous version
 	// allowed a block that is no longer valid.  However, since the
@@ -1307,9 +1355,15 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		if scriptFlags&txscript.ScriptVerifyTaproot != 0 {
 			stakeFlags |= txscript.ScriptVerifyTaproot
 		}
-		if err := CheckProofOfStake(node.parent, cs, block.MsgBlock().Header.Bits,
-			view, uint32(csTime), b.chainParams, stakeFlags, b.sigCache,
-			b.hashCache); err != nil {
+		var prevMod chainhash.Hash
+		if parentMod != nil {
+			prevMod = *parentMod
+		} else if node.parent != nil {
+			prevMod = node.parent.stakeModifier
+		}
+		if err := checkProofOfStakeWithModifier(node.parent, prevMod, cs,
+			block.MsgBlock().Header.Bits, view, uint32(csTime), b.chainParams,
+			stakeFlags, b.sigCache, b.hashCache); err != nil {
 			return err
 		}
 	}
@@ -1324,10 +1378,6 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	var actualStakeReward int64
 	totalBlockIn := new(big.Int)
 	totalBlockOut := new(big.Int)
-	var checkBlockTime int64
-	if isV3_2 {
-		checkBlockTime = blockTime
-	}
 
 	for i, tx := range transactions {
 		sigOpCost, err := GetSigOpCost(tx, i == 0, view, enforceBIP0016,
@@ -1359,7 +1409,7 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 		}
 
 		txFee, err := CheckBlackcoinTransactionInputs(tx, node.height, view,
-			b.chainParams, checkBlockTime)
+			b.chainParams, blockTime)
 		if err != nil {
 			return err
 		}

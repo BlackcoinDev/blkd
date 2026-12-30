@@ -774,7 +774,13 @@ func (msg *MsgTx) btcEncode(w io.Writer, pver uint32, enc MessageEncoding,
 	}
 
 	if HasTxTimestamp(msg.Version) {
-		littleEndian.PutUint32(buf[:4], uint32(msg.Timestamp.Unix()))
+		var ts uint32
+		if !msg.Timestamp.IsZero() {
+			if u := msg.Timestamp.Unix(); u > 0 {
+				ts = uint32(u)
+			}
+		}
+		littleEndian.PutUint32(buf[:4], ts)
 		if _, err := w.Write(buf[:4]); err != nil {
 			return err
 		}

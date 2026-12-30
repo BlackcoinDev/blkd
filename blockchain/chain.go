@@ -602,21 +602,17 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 		}
 	}
 
-	// Write any block status changes to DB before updating best state.
+	// Set authoritative Blackcoin PoS flag (explicitly clearing the bit for
+	// PoW blocks) and rolling stake modifier, mark node dirty, and flush.
+	isPoS := block.MsgBlock().IsProofOfStake()
+	stakeMod := ComputeStakeModifier(node.parent, blockKernelHash(block))
+	b.index.SetBlackcoinMeta(node, isPoS, stakeMod)
+
+	// Write any block status and Blackcoin metadata changes to DB before
+	// updating best state.
 	err := b.index.flushToDB()
 	if err != nil {
 		return err
-	}
-
-	// Set Blackcoin PoS flag and rolling stake modifier before snapshotting.
-	if block.MsgBlock().IsProofOfStake() {
-		node.flags |= wire.BlockProofOfStake
-		node.stakeModifier = ComputeStakeModifier(
-			node.parent,
-			block.MsgBlock().Transactions[1].TxIn[0].PreviousOutPoint.Hash,
-		)
-	} else {
-		node.stakeModifier = ComputeStakeModifier(node.parent, *block.Hash())
 	}
 
 	// Generate a new best state snapshot that will be used to update the
@@ -1108,6 +1104,11 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 	// at least a couple of ways accomplish that rollback, but both involve
 	// tweaking the chain and/or database.  This approach catches these
 	// issues before ever modifying the chain.
+	// Track per-branch stake modifiers as we walk attachNodes so multi-block
+	// reorgs validate every PoS block against its computed parent modifier
+	// without mutating unvalidated block nodes.
+	attachMods := make(map[chainhash.Hash]chainhash.Hash, attachNodes.Len())
+
 	for e := attachNodes.Front(); e != nil; e = e.Next() {
 		n := e.Value.(*blockNode)
 
@@ -1138,6 +1139,16 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 			}
 		}
 
+		var parentMod *chainhash.Hash
+		if n.parent != nil {
+			if m, ok := attachMods[n.parent.hash]; ok {
+				parentMod = &m
+			} else {
+				m := n.parent.stakeModifier
+				parentMod = &m
+			}
+		}
+
 		// Skip checks if node has already been fully validated. Although
 		// checkConnectBlock gets skipped, we still need to update the UTXO
 		// view.
@@ -1151,6 +1162,12 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 				return nil, nil, nil, err
 			}
 
+			if parentMod != nil {
+				attachMods[n.hash] = computeStakeModifierFromPrev(
+					*parentMod, blockKernelHash(block))
+			} else {
+				attachMods[n.hash] = n.stakeModifier
+			}
 			continue
 		}
 
@@ -1162,7 +1179,7 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 		// In the case the block is determined to be invalid due to a
 		// rule violation, mark it as invalid and mark all of its
 		// descendants as having an invalid ancestor.
-		err = b.checkConnectBlock(n, block, view, nil)
+		err = b.checkConnectBlockWithMeta(n, block, view, nil, parentMod)
 		if err != nil {
 			if _, ok := err.(RuleError); ok {
 				b.index.SetStatusFlags(n, statusValidateFailed)
@@ -1174,6 +1191,12 @@ func (b *BlockChain) verifyReorganizationValidity(detachNodes, attachNodes *list
 			return nil, nil, nil, err
 		}
 		b.index.SetStatusFlags(n, statusValid)
+		if parentMod != nil {
+			attachMods[n.hash] = computeStakeModifierFromPrev(
+				*parentMod, blockKernelHash(block))
+		} else {
+			attachMods[n.hash] = chainhash.Hash{}
+		}
 	}
 
 	return detachBlocks, attachBlocks, detachSpentTxOuts, nil

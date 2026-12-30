@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
@@ -108,10 +109,66 @@ func ComputeStakeModifier(prev *blockNode, kernel chainhash.Hash) chainhash.Hash
 	if prev == nil {
 		return chainhash.Hash{}
 	}
+	return computeStakeModifierFromPrev(prev.stakeModifier, kernel)
+}
+
+func computeStakeModifierFromPrev(prevModifier, kernel chainhash.Hash) chainhash.Hash {
 	var buf [chainhash.HashSize * 2]byte
 	copy(buf[:chainhash.HashSize], kernel[:])
-	copy(buf[chainhash.HashSize:], prev.stakeModifier[:])
+	copy(buf[chainhash.HashSize:], prevModifier[:])
 	return chainhash.DoubleHashH(buf[:])
+}
+
+// blockKernelHash returns the kernel hash input for ComputeStakeModifier
+// (coinstake input 0 prevout hash for PoS, block hash for PoW).
+func blockKernelHash(block *btcutil.Block) chainhash.Hash {
+	if block.MsgBlock().IsProofOfStake() {
+		return block.MsgBlock().Transactions[1].TxIn[0].PreviousOutPoint.Hash
+	}
+	return *block.Hash()
+}
+
+// checkBlackcoinHeaderSanity performs context-independent header checks for
+// both PoW and PoS headers (skipping the PoW hash check when BlockProofOfStake
+// is set in header.Flags, while validating target bounds and FutureDrift).
+func checkBlackcoinHeaderSanity(header *wire.BlockHeader, params *chaincfg.Params,
+	timeSource MedianTimeSource, flags BehaviorFlags, chainHeight int32) error {
+
+	if !header.Timestamp.Equal(time.Unix(header.Timestamp.Unix(), 0)) {
+		return ruleError(ErrInvalidTime, fmt.Sprintf(
+			"block timestamp of %v has a higher precision than one second",
+			header.Timestamp))
+	}
+
+	isPoS := header.Flags&wire.BlockProofOfStake != 0
+	if isPoS {
+		target := CompactToBig(header.Bits)
+		maxTarget := params.PowLimit
+		if params.Blackcoin.PosLimit.Cmp(maxTarget) > 0 {
+			maxTarget = params.Blackcoin.PosLimit
+		}
+		if target.Sign() <= 0 || target.Cmp(maxTarget) > 0 {
+			return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+				"PoS header target difficulty %064x out of range", target))
+		}
+		if params.Blackcoin.IsProtocolV2(header.Timestamp.Unix()) &&
+			!CheckStakeBlockTimestamp(header.Timestamp.Unix(), params) {
+			return ruleError(ErrBadCoinstakeTime,
+				"PoS header timestamp violates 16-second mask")
+		}
+	} else {
+		if err := checkProofOfWork(header, params.PowLimit, flags); err != nil {
+			return err
+		}
+	}
+
+	maxTime := FutureDrift(chainHeight, timeSource.AdjustedTime().Unix(), params)
+	if header.Timestamp.Unix() > maxTime {
+		return ruleError(ErrTimeTooNew, fmt.Sprintf(
+			"block timestamp %d exceeds FutureDrift limit %d",
+			header.Timestamp.Unix(), maxTime))
+	}
+	return nil
 }
 
 // FutureDrift returns the maximum permissible timestamp ahead of nTime,
@@ -270,6 +327,14 @@ func PermittedDifficultyTransition(params *chaincfg.Params, height int32, oldBit
 func CheckStakeKernelHash(prevNode *blockNode, bits uint32, blockFromTime uint32,
 	prevoutValue int64, prevout wire.OutPoint, nTimeTx uint32) bool {
 
+	return checkStakeKernelHashWithModifier(prevNode.stakeModifier, bits,
+		blockFromTime, prevoutValue, prevout, nTimeTx)
+}
+
+func checkStakeKernelHashWithModifier(stakeModifier chainhash.Hash, bits uint32,
+	blockFromTime uint32, prevoutValue int64, prevout wire.OutPoint,
+	nTimeTx uint32) bool {
+
 	if nTimeTx < blockFromTime || prevoutValue <= 0 {
 		return false
 	}
@@ -282,7 +347,7 @@ func CheckStakeKernelHash(prevNode *blockNode, bits uint32, blockFromTime uint32
 
 	var buf [chainhash.HashSize + 4 + chainhash.HashSize + 4 + 4]byte
 	off := 0
-	off += copy(buf[off:], prevNode.stakeModifier[:])
+	off += copy(buf[off:], stakeModifier[:])
 	binary.LittleEndian.PutUint32(buf[off:], blockFromTime)
 	off += 4
 	off += copy(buf[off:], prevout.Hash[:])
@@ -300,6 +365,15 @@ func CheckProofOfStake(prevNode *blockNode, coinstake *btcutil.Tx, bits uint32,
 	view *UtxoViewpoint, nTimeTx uint32, params *chaincfg.Params,
 	scriptFlags txscript.ScriptFlags, sigCache *txscript.SigCache,
 	hashCache *txscript.HashCache) error {
+
+	return checkProofOfStakeWithModifier(prevNode, prevNode.stakeModifier,
+		coinstake, bits, view, nTimeTx, params, scriptFlags, sigCache, hashCache)
+}
+
+func checkProofOfStakeWithModifier(prevNode *blockNode, stakeModifier chainhash.Hash,
+	coinstake *btcutil.Tx, bits uint32, view *UtxoViewpoint, nTimeTx uint32,
+	params *chaincfg.Params, scriptFlags txscript.ScriptFlags,
+	sigCache *txscript.SigCache, hashCache *txscript.HashCache) error {
 
 	if !IsCoinStake(coinstake) {
 		return ruleError(ErrBadStakeKernel, "CheckProofOfStake called on non-coinstake tx")
@@ -350,8 +424,8 @@ func CheckProofOfStake(prevNode *blockNode, coinstake *btcutil.Tx, bits uint32,
 	if blockFromTime == 0 {
 		blockFromTime = uint32(blockFrom.timestamp)
 	}
-	if !CheckStakeKernelHash(prevNode, bits, blockFromTime, coinPrev.Amount(),
-		txIn.PreviousOutPoint, nTimeTx) {
+	if !checkStakeKernelHashWithModifier(stakeModifier, bits, blockFromTime,
+		coinPrev.Amount(), txIn.PreviousOutPoint, nTimeTx) {
 		return ruleError(ErrBadStakeKernel, fmt.Sprintf(
 			"stake kernel hash failed on coinstake %v", coinstake.Hash()))
 	}

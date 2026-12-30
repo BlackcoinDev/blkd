@@ -112,7 +112,8 @@ var testNet3GenesisBlock = wire.MsgBlock{
 
 // testNet4GenesisTx is the transaction for the genesis blocks for test network (version 4).
 var testNet4GenesisTx = wire.MsgTx{
-	Version: 1,
+	Version:   1,
+	Timestamp: time.Unix(1714777860, 0),
 	TxIn: []*wire.TxIn{
 		{
 			PreviousOutPoint: wire.OutPoint{
@@ -181,6 +182,57 @@ var testNet4GenesisBlock = wire.MsgBlock{
 	Transactions: []*wire.MsgTx{&testNet4GenesisTx},
 }
 
+// bitcoinGenesisCoinbaseTx is retained solely for legacy unported Bitcoin
+// test networks (simnet/signet) so their historical genesis constants stay
+// self-consistent.
+var bitcoinGenesisCoinbaseTx = wire.MsgTx{
+	Version:   1,
+	Timestamp: time.Unix(0, 0),
+	TxIn: []*wire.TxIn{
+		{
+			PreviousOutPoint: wire.OutPoint{
+				Hash:  chainhash.Hash{},
+				Index: 0xffffffff,
+			},
+			SignatureScript: []byte{
+				0x04, 0xff, 0xff, 0x00, 0x1d, 0x01, 0x04, 0x45,
+				0x54, 0x68, 0x65, 0x20, 0x54, 0x69, 0x6d, 0x65,
+				0x73, 0x20, 0x30, 0x33, 0x2f, 0x4a, 0x61, 0x6e,
+				0x2f, 0x32, 0x30, 0x30, 0x39, 0x20, 0x43, 0x68,
+				0x61, 0x6e, 0x63, 0x65, 0x6c, 0x6c, 0x6f, 0x72,
+				0x20, 0x6f, 0x6e, 0x20, 0x62, 0x72, 0x69, 0x6e,
+				0x6b, 0x20, 0x6f, 0x66, 0x20, 0x73, 0x65, 0x63,
+				0x6f, 0x6e, 0x64, 0x20, 0x62, 0x61, 0x69, 0x6c,
+				0x6f, 0x75, 0x74, 0x20, 0x66, 0x6f, 0x72, 0x20,
+				0x62, 0x61, 0x6e, 0x6b, 0x73,
+			},
+			Sequence: 0xffffffff,
+		},
+	},
+	TxOut: []*wire.TxOut{
+		{
+			Value: 0x12a05f200,
+			PkScript: []byte{
+				0x41, 0x04, 0x67, 0x8a, 0xfd, 0xb0, 0xfe, 0x55,
+				0x48, 0x27, 0x19, 0x67, 0xf1, 0xa6, 0x71, 0x30,
+				0xb7, 0x10, 0x5c, 0xd6, 0xa8, 0x28, 0xe0, 0x39,
+				0x09, 0xa6, 0x79, 0x62, 0xe0, 0xea, 0x1f, 0x61,
+				0xde, 0xb6, 0x49, 0xf6, 0xbc, 0x3f, 0x4c, 0xef,
+				0x38, 0xc4, 0xf3, 0x55, 0x04, 0xe5, 0x1e, 0xc1,
+				0x12, 0xde, 0x5c, 0x38, 0x4d, 0xf7, 0xba, 0x0b,
+				0x8d, 0x57, 0x8a, 0x4c, 0x70, 0x2b, 0x6b, 0xf1,
+				0x1d, 0x5f, 0xac,
+			},
+		},
+	},
+	LockTime: 0,
+}
+
+// bitcoinGenesisMerkleRoot is the merkle root of bitcoinGenesisCoinbaseTx.
+var bitcoinGenesisMerkleRoot = *newHashFromStr(
+	"4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
+)
+
 // simNetGenesisHash is the hash of the first block in the block chain for the
 // simulation test network.
 var simNetGenesisHash = chainhash.Hash([chainhash.HashSize]byte{ // Make go vet happy.
@@ -191,9 +243,8 @@ var simNetGenesisHash = chainhash.Hash([chainhash.HashSize]byte{ // Make go vet 
 })
 
 // simNetGenesisMerkleRoot is the hash of the first transaction in the genesis
-// block for the simulation test network.  It is the same as the merkle root for
-// the main network.
-var simNetGenesisMerkleRoot = genesisMerkleRoot
+// block for the simulation test network.
+var simNetGenesisMerkleRoot = bitcoinGenesisMerkleRoot
 
 // simNetGenesisBlock defines the genesis block of the block chain which serves
 // as the public transaction ledger for the simulation test network.
@@ -206,7 +257,7 @@ var simNetGenesisBlock = wire.MsgBlock{
 		Bits:       0x207fffff,               // 545259519 [7fffff0000000000000000000000000000000000000000000000000000000000]
 		Nonce:      2,
 	},
-	Transactions: []*wire.MsgTx{&genesisCoinbaseTx},
+	Transactions: []*wire.MsgTx{&bitcoinGenesisCoinbaseTx},
 }
 
 // sigNetGenesisHash is the hash of the first block in the block chain for the
@@ -219,9 +270,8 @@ var sigNetGenesisHash = chainhash.Hash{
 }
 
 // sigNetGenesisMerkleRoot is the hash of the first transaction in the genesis
-// block for the signet test network. It is the same as the merkle root for
-// the main network.
-var sigNetGenesisMerkleRoot = genesisMerkleRoot
+// block for the signet test network.
+var sigNetGenesisMerkleRoot = bitcoinGenesisMerkleRoot
 
 // sigNetGenesisBlock defines the genesis block of the block chain which serves
 // as the public transaction ledger for the signet test network.
@@ -234,5 +284,5 @@ var sigNetGenesisBlock = wire.MsgBlock{
 		Bits:       0x1e0377ae,               // 503543726 [00000377ae000000000000000000000000000000000000000000000000000000]
 		Nonce:      52613770,
 	},
-	Transactions: []*wire.MsgTx{&genesisCoinbaseTx},
+	Transactions: []*wire.MsgTx{&bitcoinGenesisCoinbaseTx},
 }

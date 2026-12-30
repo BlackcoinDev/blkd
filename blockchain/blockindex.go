@@ -465,6 +465,24 @@ func (bi *blockIndex) SetStatusFlags(node *blockNode, flags blockStatus) {
 	bi.Unlock()
 }
 
+// SetBlackcoinMeta sets the authoritative PoS flag bit and rolling stake
+// modifier on node and marks it dirty so both persist to disk on flush.
+//
+// This function is safe for concurrent access.
+func (bi *blockIndex) SetBlackcoinMeta(node *blockNode, isProofOfStake bool,
+	stakeModifier chainhash.Hash) {
+
+	bi.Lock()
+	if isProofOfStake {
+		node.flags |= wire.BlockProofOfStake
+	} else {
+		node.flags &^= wire.BlockProofOfStake
+	}
+	node.stakeModifier = stakeModifier
+	bi.dirty[node] = struct{}{}
+	bi.Unlock()
+}
+
 // UnsetStatusFlags flips the provided status flags on the block node to off,
 // regardless of whether they were on or off previously.
 //

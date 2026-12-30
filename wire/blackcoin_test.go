@@ -221,3 +221,54 @@ func TestMsgBlockWireDiskAndPoSClassification(t *testing.T) {
 		t.Fatalf("expected 2 tx locs, got %d", len(locs))
 	}
 }
+
+func TestMsgMerkleBlockWireHeaderFlags(t *testing.T) {
+	h := chainhash.Hash{0x42}
+	msg := NewMsgMerkleBlock(&BlockHeader{
+		Version:   7,
+		Timestamp: time.Unix(1796043632, 0),
+		Bits:      0x1b04864c,
+		Nonce:     9,
+		Flags:     BlockProofOfStake | BlockStakeModifier,
+	})
+	msg.Transactions = 2
+	msg.AddTxHash(&h)
+	msg.Flags = []byte{0x01}
+
+	var buf bytes.Buffer
+	if err := msg.BtcEncode(&buf, ProtocolVersion, WitnessEncoding); err != nil {
+		t.Fatalf("MsgMerkleBlock.BtcEncode failed: %v", err)
+	}
+	// 84 (wire header) + 4 (tx count) + 1 (hash count) + 32 (hash) + 1 (flags len) + 1 (flags).
+	if buf.Len() != 123 {
+		t.Fatalf("expected 123-byte merkleblock, got %d", buf.Len())
+	}
+
+	var decoded MsgMerkleBlock
+	if err := decoded.BtcDecode(bytes.NewReader(buf.Bytes()), ProtocolVersion, WitnessEncoding); err != nil {
+		t.Fatalf("MsgMerkleBlock.BtcDecode failed: %v", err)
+	}
+	if decoded.Header.Flags != msg.Header.Flags {
+		t.Fatalf("expected Flags=%#x, got %#x", msg.Header.Flags, decoded.Header.Flags)
+	}
+	if decoded.Transactions != 2 || len(decoded.Hashes) != 1 || *decoded.Hashes[0] != h {
+		t.Fatalf("merkleblock body mismatch after roundtrip")
+	}
+}
+
+func TestMsgTxZeroTimestampEncodesZero(t *testing.T) {
+	tx := &MsgTx{
+		Version: 1,
+		TxIn:    []*TxIn{NewTxIn(&OutPoint{Index: MaxPrevOutIndex}, []byte{0x01, 0x01}, nil)},
+		TxOut:   []*TxOut{NewTxOut(0, nil)},
+	}
+	var buf bytes.Buffer
+	if err := tx.Serialize(&buf); err != nil {
+		t.Fatalf("Serialize failed: %v", err)
+	}
+	raw := buf.Bytes()
+	// Bytes 4..8 are the serialized uint32 nTime field.
+	if !bytes.Equal(raw[4:8], []byte{0, 0, 0, 0}) {
+		t.Fatalf("expected zero time.Time{} to encode nTime=0, got %x", raw[4:8])
+	}
+}

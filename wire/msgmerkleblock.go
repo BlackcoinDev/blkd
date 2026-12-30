@@ -52,7 +52,7 @@ func (msg *MsgMerkleBlock) BtcDecode(r io.Reader, pver uint32, enc MessageEncodi
 	buf := binarySerializer.Borrow()
 	defer binarySerializer.Return(buf)
 
-	err := readBlockHeaderBuf(r, pver, &msg.Header, buf)
+	err := readBlockHeaderBufWithFlags(r, pver, &msg.Header, buf)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (msg *MsgMerkleBlock) BtcEncode(w io.Writer, pver uint32, enc MessageEncodi
 	buf := binarySerializer.Borrow()
 	defer binarySerializer.Return(buf)
 
-	err := writeBlockHeaderBuf(w, pver, &msg.Header, buf)
+	err := writeBlockHeaderBufWithFlags(w, pver, &msg.Header, buf)
 	if err != nil {
 		return err
 	}

@@ -546,7 +546,7 @@ var RegressionNetParams = Params{
 			DeploymentEnder: NewMedianTimeDeploymentEnder(
 				time.Time{},
 			),
-			AlwaysActiveHeight: 0,
+			AlwaysActiveHeight: 1,
 		},
 		DeploymentTaproot: {
 			BitNumber: 2,
@@ -1293,10 +1293,10 @@ func newHashFromStr(hexStr string) *chainhash.Hash {
 }
 
 func init() {
-	// Register all default networks when the package is initialized.
+	// Register only the Blackcoin networks supported by this fork.
+	// Legacy TestNet4/SimNet/SigNet definitions remain exported for
+	// upstream compatibility but are not registered as active networks.
 	mustRegister(&MainNetParams)
 	mustRegister(&TestNet3Params)
-	mustRegister(&TestNet4Params)
 	mustRegister(&RegressionNetParams)
-	mustRegister(&SimNetParams)
 }

@@ -96,4 +96,8 @@ func TestBlackcoinProtocolActivations(t *testing.T) {
 	if b.IsProtocolV3_2(1796043600) || !b.IsProtocolV3_2(1796043632) {
 		t.Fatalf("unexpected V3.2 boundary behavior")
 	}
+
+	if got := RegressionNetParams.Deployments[DeploymentSegwit].EffectiveAlwaysActiveHeight(); got != 1 {
+		t.Fatalf("expected regtest SegWit AlwaysActiveHeight=1, got %d", got)
+	}
 }

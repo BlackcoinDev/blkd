@@ -75,6 +75,8 @@ func (b *BlockChain) maybeAcceptBlock(block *btcutil.Block, flags BehaviorFlags)
 	} else {
 		blockHeader := &block.MsgBlock().Header
 		newNode = newBlockNode(blockHeader, prevNode)
+		// Do not trust wire header PoS flag; derive it from the block body.
+		newNode.flags &^= wire.BlockProofOfStake
 		newNode.status = statusDataStored | statusHeaderStored
 		b.index.AddNode(newNode)
 	}
@@ -160,10 +162,11 @@ func (b *BlockChain) maybeAcceptBlockHeader(header *wire.BlockHeader,
 	}
 
 	if node == nil {
-		// A known header has already passed these checks. Rechecking it
-		// after a later checkpoint could reject an old side header.
-		err := CheckBlockHeaderSanity(
-			header, b.chainParams.PowLimit, b.timeSource, flags)
+		// Validate Blackcoin header rules (PoW/PoS target bounds, 16s mask,
+		// FutureDrift, LastPOWBlock, MaxReorganizationDepth, retargeting).
+		err := checkBlackcoinHeaderSanity(
+			header, b.chainParams, b.timeSource, flags,
+			b.bestChain.Height())
 		if err != nil {
 			return false, err
 		}

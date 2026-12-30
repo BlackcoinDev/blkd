@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math/big"
 	"sync"
 	"time"
@@ -1253,7 +1254,7 @@ func (b *BlockChain) initChainState() error {
 		var lastNode *blockNode
 		cursor := blockIndexBucket.Cursor()
 		for ok := cursor.First(); ok; ok = cursor.Next() {
-			header, status, err := deserializeBlockRow(cursor.Value())
+			header, status, nodeFlags, stakeModifier, err := deserializeBlockRow(cursor.Value())
 			if err != nil {
 				return err
 			}
@@ -1287,6 +1288,8 @@ func (b *BlockChain) initChainState() error {
 			node := new(blockNode)
 			initBlockNode(node, header, parent)
 			node.status = status
+			node.flags = nodeFlags
+			node.stakeModifier = stakeModifier
 			b.index.addNode(node)
 
 			lastNode = node
@@ -1358,22 +1361,35 @@ func (b *BlockChain) initChainState() error {
 }
 
 // deserializeBlockRow parses a value in the block index bucket into a block
-// header and block status bitfield.
-func deserializeBlockRow(blockRow []byte) (*wire.BlockHeader, blockStatus, error) {
+// header, block status bitfield, Blackcoin flags, and stake modifier.
+func deserializeBlockRow(blockRow []byte) (*wire.BlockHeader, blockStatus, uint32, chainhash.Hash, error) {
 	buffer := bytes.NewReader(blockRow)
 
 	var header wire.BlockHeader
 	err := header.Deserialize(buffer)
 	if err != nil {
-		return nil, statusNone, err
+		return nil, statusNone, 0, chainhash.Hash{}, err
 	}
 
 	statusByte, err := buffer.ReadByte()
 	if err != nil {
-		return nil, statusNone, err
+		return nil, statusNone, 0, chainhash.Hash{}, err
 	}
 
-	return &header, blockStatus(statusByte), nil
+	var nodeFlags uint32
+	var stakeModifier chainhash.Hash
+	if buffer.Len() >= 4+chainhash.HashSize {
+		var flagsBuf [4]byte
+		if _, err := io.ReadFull(buffer, flagsBuf[:]); err != nil {
+			return nil, statusNone, 0, chainhash.Hash{}, err
+		}
+		nodeFlags = binary.LittleEndian.Uint32(flagsBuf[:])
+		if _, err := io.ReadFull(buffer, stakeModifier[:]); err != nil {
+			return nil, statusNone, 0, chainhash.Hash{}, err
+		}
+	}
+
+	return &header, blockStatus(statusByte), nodeFlags, stakeModifier, nil
 }
 
 // dbFetchHeaderByHash uses an existing database transaction to retrieve the
@@ -1424,11 +1440,12 @@ func dbFetchBlockByNode(dbTx database.Tx, node *blockNode) (*btcutil.Block, erro
 	return block, nil
 }
 
-// dbStoreBlockNode stores the block header and validation status to the block
-// index bucket. This overwrites the current entry if there exists one.
+// dbStoreBlockNode stores the block header, validation status, Blackcoin
+// flags, and stake modifier to the block index bucket. This overwrites the
+// current entry if there exists one.
 func dbStoreBlockNode(dbTx database.Tx, node *blockNode) error {
 	// Serialize block data to be stored.
-	w := bytes.NewBuffer(make([]byte, 0, blockHdrSize+1))
+	w := bytes.NewBuffer(make([]byte, 0, blockHdrSize+1+4+chainhash.HashSize))
 	header := node.Header()
 	err := header.Serialize(w)
 	if err != nil {
@@ -1436,6 +1453,14 @@ func dbStoreBlockNode(dbTx database.Tx, node *blockNode) error {
 	}
 	err = w.WriteByte(byte(node.status))
 	if err != nil {
+		return err
+	}
+	var flagsBuf [4]byte
+	binary.LittleEndian.PutUint32(flagsBuf[:], node.flags)
+	if _, err := w.Write(flagsBuf[:]); err != nil {
+		return err
+	}
+	if _, err := w.Write(node.stakeModifier[:]); err != nil {
 		return err
 	}
 	value := w.Bytes()

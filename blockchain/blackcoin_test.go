@@ -260,3 +260,106 @@ func TestBlackcoinKernelHashAndUtxoSerialization(t *testing.T) {
 		t.Fatalf("SpentTxOut roundtrip mismatch: got=%+v want=%+v", stxoGot, stxoOrig)
 	}
 }
+
+func TestBlackcoinReviewRegressions(t *testing.T) {
+	params := &chaincfg.MainNetParams
+
+	// 1. CalcBlockSubsidy must return Blackcoin flat 10,000 BLK PoW subsidy.
+	if got := CalcBlockSubsidy(100, params); got != BlackcoinPoWSubsidy {
+		t.Fatalf("CalcBlockSubsidy=%d, want %d", got, BlackcoinPoWSubsidy)
+	}
+
+	// 2. SetBlackcoinMeta clears stale PoS flag for PoW blocks and marks dirty.
+	bi := newBlockIndex(nil, params)
+	node := &blockNode{height: 1, flags: wire.BlockProofOfStake}
+	newMod := chainhash.Hash{0x99}
+	bi.SetBlackcoinMeta(node, false, newMod)
+	if node.flags&wire.BlockProofOfStake != 0 {
+		t.Fatalf("expected BlockProofOfStake to be cleared on PoW block")
+	}
+	if node.stakeModifier != newMod {
+		t.Fatalf("expected stakeModifier=%s, got %s", newMod, node.stakeModifier)
+	}
+	if _, dirty := bi.dirty[node]; !dirty {
+		t.Fatalf("expected node to be marked dirty after SetBlackcoinMeta")
+	}
+
+	// 3. deserializeBlockRow reads appended flags and stakeModifier.
+	var row bytes.Buffer
+	hdr := node.Header()
+	hdr.Version = 7
+	hdr.Timestamp = time.Unix(1796043632, 0)
+	if err := hdr.Serialize(&row); err != nil {
+		t.Fatalf("header.Serialize failed: %v", err)
+	}
+	row.WriteByte(byte(statusValid))
+	var fbuf [4]byte
+	binary.LittleEndian.PutUint32(fbuf[:], wire.BlockProofOfStake|wire.BlockStakeModifier)
+	row.Write(fbuf[:])
+	row.Write(newMod[:])
+
+	_, st, gotFlags, gotMod, err := deserializeBlockRow(row.Bytes())
+	if err != nil {
+		t.Fatalf("deserializeBlockRow failed: %v", err)
+	}
+	if st != statusValid || gotFlags != wire.BlockProofOfStake|wire.BlockStakeModifier || gotMod != newMod {
+		t.Fatalf("deserializeBlockRow mismatch: st=%v flags=%#x mod=%s", st, gotFlags, gotMod)
+	}
+
+	// 4. checkBlackcoinHeaderSanity allows PoS headers without PoW hash,
+	//    rejects unmasked V2+ timestamps, and rejects FutureDrift violations.
+	ts := NewMedianTime()
+	now := ts.AdjustedTime().Unix() &^ 0xf
+	posHdr := &wire.BlockHeader{
+		Version:   7,
+		Timestamp: time.Unix(now, 0),
+		Bits:      BigToCompact(params.Blackcoin.PosLimitV2),
+		Flags:     wire.BlockProofOfStake,
+	}
+	if err := checkBlackcoinHeaderSanity(posHdr, params, ts, BFNone, 6165000); err != nil {
+		t.Fatalf("valid PoS header rejected: %v", err)
+	}
+	unmasked := *posHdr
+	unmasked.Timestamp = time.Unix(now+1, 0)
+	if err := checkBlackcoinHeaderSanity(&unmasked, params, ts, BFNone, 6165000); err == nil {
+		t.Fatalf("unmasked V2+ PoS header must be rejected")
+	}
+	future := *posHdr
+	future.Timestamp = time.Unix(now+32, 0)
+	if err := checkBlackcoinHeaderSanity(&future, params, ts, BFNone, 6165000); err == nil {
+		t.Fatalf("PoS header beyond FutureDrift must be rejected")
+	}
+
+	// 5. CheckBlackcoinTransactionInputs must be deterministic using nBlockTime
+	//    (pre-V3.1 maturity=0 even though wall clock is 2026).
+	cbHash := chainhash.Hash{0xcc}
+	outPoint := wire.OutPoint{Hash: cbHash, Index: 0}
+	view := NewUtxoViewpoint()
+	view.entries[outPoint] = &UtxoEntry{
+		amount:      100000000,
+		pkScript:    []byte{txscript.OP_TRUE},
+		blockHeight: 100,
+		txTime:      1500000000,
+		packedFlags: tfCoinBase,
+	}
+	spend := wire.NewMsgTx(2)
+	spend.AddTxIn(wire.NewTxIn(&outPoint, nil, nil))
+	spend.AddTxOut(wire.NewTxOut(99900000, []byte{txscript.OP_TRUE}))
+	if _, err := CheckBlackcoinTransactionInputs(btcutil.NewTx(spend), 105, view, params, 1500000100); err != nil {
+		t.Fatalf("pre-V3.1 deterministic blockTime check should allow maturity=0: %v", err)
+	}
+	if _, err := CheckBlackcoinTransactionInputs(btcutil.NewTx(spend), 105, view, params, params.Blackcoin.ProtocolV3_1Time+100); err == nil {
+		t.Fatalf("V3.1+ should reject immature coinbase spend")
+	}
+
+	// 6. Multi-block stake modifier chaining matches ComputeStakeModifier.
+	mod0 := chainhash.Hash{0x01}
+	k1 := chainhash.Hash{0x02}
+	k2 := chainhash.Hash{0x03}
+	mod1 := computeStakeModifierFromPrev(mod0, k1)
+	mod2 := computeStakeModifierFromPrev(mod1, k2)
+	wantMod2 := ComputeStakeModifier(&blockNode{stakeModifier: mod1}, k2)
+	if mod2 != wantMod2 {
+		t.Fatalf("chained stake modifier mismatch: got %s want %s", mod2, wantMod2)
+	}
+}
