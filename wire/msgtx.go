@@ -11,6 +11,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
 )
@@ -296,10 +297,13 @@ func NewTxOut(value int64, pkScript []byte) *TxOut {
 // Use the AddTxIn and AddTxOut functions to build up the list of transaction
 // inputs and outputs.
 type MsgTx struct {
-	Version  int32
-	TxIn     []*TxIn
-	TxOut    []*TxOut
-	LockTime uint32
+	Version int32
+	// Timestamp is the legacy 4-byte nTime field serialized immediately
+	// after Version for transactions with Version < 2.
+	Timestamp time.Time
+	TxIn      []*TxIn
+	TxOut     []*TxOut
+	LockTime  uint32
 }
 
 // AddTxIn adds a transaction input to the message.
@@ -341,10 +345,11 @@ func (msg *MsgTx) Copy() *MsgTx {
 	// Create new tx and start by copying primitive values and making space
 	// for the transaction inputs and outputs.
 	newTx := MsgTx{
-		Version:  msg.Version,
-		TxIn:     make([]*TxIn, 0, len(msg.TxIn)),
-		TxOut:    make([]*TxOut, 0, len(msg.TxOut)),
-		LockTime: msg.LockTime,
+		Version:   msg.Version,
+		Timestamp: msg.Timestamp,
+		TxIn:      make([]*TxIn, 0, len(msg.TxIn)),
+		TxOut:     make([]*TxOut, 0, len(msg.TxOut)),
+		LockTime:  msg.LockTime,
 	}
 
 	// Deep copy the old TxIn data.
@@ -445,6 +450,17 @@ func (msg *MsgTx) btcDecode(r io.Reader, pver uint32, enc MessageEncoding,
 		return err
 	}
 	msg.Version = int32(littleEndian.Uint32(buf[:4]))
+
+	// Blackcoin: legacy v1 transactions serialize a 4-byte nTime field;
+	// v2+ transactions omit it and use 0 in memory.
+	if HasTxTimestamp(msg.Version) {
+		if _, err := io.ReadFull(r, buf[:4]); err != nil {
+			return err
+		}
+		msg.Timestamp = time.Unix(int64(littleEndian.Uint32(buf[:4])), 0)
+	} else {
+		msg.Timestamp = time.Unix(0, 0)
+	}
 
 	count, err := ReadVarIntBuf(r, pver, buf)
 	if err != nil {
@@ -757,6 +773,13 @@ func (msg *MsgTx) btcEncode(w io.Writer, pver uint32, enc MessageEncoding,
 		return err
 	}
 
+	if HasTxTimestamp(msg.Version) {
+		littleEndian.PutUint32(buf[:4], uint32(msg.Timestamp.Unix()))
+		if _, err := w.Write(buf[:4]); err != nil {
+			return err
+		}
+	}
+
 	// If the encoding version is set to WitnessEncoding, and the Flags
 	// field for the MsgTx aren't 0x00, then this indicates the transaction
 	// is to be encoded using the new witness inclusionary structure
@@ -859,10 +882,14 @@ func (msg *MsgTx) SerializeNoWitness(w io.Writer) error {
 // baseSize returns the serialized size of the transaction without accounting
 // for any witness data.
 func (msg *MsgTx) baseSize() int {
-	// Version 4 bytes + LockTime 4 bytes + Serialized varint size for the
-	// number of transaction inputs and outputs.
+	// Version 4 bytes + optional Timestamp 4 bytes (v1 only) + LockTime
+	// 4 bytes + Serialized varint size for the number of transaction inputs
+	// and outputs.
 	n := 8 + VarIntSerializeSize(uint64(len(msg.TxIn))) +
 		VarIntSerializeSize(uint64(len(msg.TxOut)))
+	if HasTxTimestamp(msg.Version) {
+		n += 4
+	}
 
 	for _, txIn := range msg.TxIn {
 		n += txIn.SerializeSize()
@@ -925,11 +952,14 @@ func (msg *MsgTx) PkScriptLocs() []int {
 	// The starting offset in the serialized transaction of the first
 	// transaction output is:
 	//
-	// Version 4 bytes + serialized varint size for the number of
-	// transaction inputs and outputs + serialized size of each transaction
-	// input.
+	// Version 4 bytes + optional Timestamp 4 bytes (v1 only) + serialized
+	// varint size for the number of transaction inputs and outputs +
+	// serialized size of each transaction input.
 	n := 4 + VarIntSerializeSize(uint64(len(msg.TxIn))) +
 		VarIntSerializeSize(uint64(numTxOut))
+	if HasTxTimestamp(msg.Version) {
+		n += 4
+	}
 
 	// If this transaction has a witness input, the an additional two bytes
 	// for the marker, and flag byte need to be taken into account.
@@ -963,9 +993,10 @@ func (msg *MsgTx) PkScriptLocs() []int {
 // future.
 func NewMsgTx(version int32) *MsgTx {
 	return &MsgTx{
-		Version: version,
-		TxIn:    make([]*TxIn, 0, defaultTxInOutAlloc),
-		TxOut:   make([]*TxOut, 0, defaultTxInOutAlloc),
+		Version:   version,
+		Timestamp: time.Unix(0, 0),
+		TxIn:      make([]*TxIn, 0, defaultTxInOutAlloc),
+		TxOut:     make([]*TxOut, 0, defaultTxInOutAlloc),
 	}
 }
 

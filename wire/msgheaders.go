@@ -52,7 +52,7 @@ func (msg *MsgHeaders) BtcDecode(r io.Reader, pver uint32, enc MessageEncoding) 
 		return messageError("MsgHeaders.BtcDecode", str)
 	}
 	if err := validateElementCount(
-		r, count, MaxBlockHeaderPayload+1,
+		r, count, MaxBlockHeaderPayload+2,
 	); err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (msg *MsgHeaders) BtcDecode(r io.Reader, pver uint32, enc MessageEncoding) 
 	msg.Headers = make([]*BlockHeader, 0, count)
 	for i := uint64(0); i < count; i++ {
 		bh := &headers[i]
-		err := readBlockHeaderBuf(r, pver, bh, buf)
+		err := readBlockHeaderBufWithFlags(r, pver, bh, buf)
 		if err != nil {
 			return err
 		}
@@ -77,6 +77,18 @@ func (msg *MsgHeaders) BtcDecode(r io.Reader, pver uint32, enc MessageEncoding) 
 		if txCount > 0 {
 			str := fmt.Sprintf("block headers may not contain "+
 				"transactions [count %v]", txCount)
+			return messageError("MsgHeaders.BtcDecode", str)
+		}
+
+		// Blackcoin: headers messages also carry a trailing 0-length
+		// block signature varint.
+		sigLen, err := ReadVarIntBuf(r, pver, buf)
+		if err != nil {
+			return err
+		}
+		if sigLen > 0 {
+			str := fmt.Sprintf("block headers may not contain "+
+				"signature [length %v]", sigLen)
 			return messageError("MsgHeaders.BtcDecode", str)
 		}
 		msg.AddBlockHeader(bh)
@@ -105,15 +117,18 @@ func (msg *MsgHeaders) BtcEncode(w io.Writer, pver uint32, enc MessageEncoding) 
 	}
 
 	for _, bh := range msg.Headers {
-		err := writeBlockHeaderBuf(w, pver, bh, buf)
+		err := writeBlockHeaderBufWithFlags(w, pver, bh, buf)
 		if err != nil {
 			return err
 		}
 
 		// The wire protocol encoding always includes a 0 for the number
-		// of transactions on header messages.  This is really just an
-		// artifact of the way the original implementation serializes
-		// block headers, but it is required.
+		// of transactions on header messages, followed by a 0 for the
+		// block signature length in Blackcoin.
+		err = WriteVarIntBuf(w, pver, 0, buf)
+		if err != nil {
+			return err
+		}
 		err = WriteVarIntBuf(w, pver, 0, buf)
 		if err != nil {
 			return err
@@ -133,8 +148,9 @@ func (msg *MsgHeaders) Command() string {
 // receiver.  This is part of the Message interface implementation.
 func (msg *MsgHeaders) MaxPayloadLength(pver uint32) uint32 {
 	// Num headers (varInt) + max allowed headers (header length + 1 byte
-	// for the number of transactions which is always 0).
-	return MaxVarIntPayload + ((MaxBlockHeaderPayload + 1) *
+	// for the number of transactions + 1 byte for the block signature
+	// length, both always 0).
+	return MaxVarIntPayload + ((MaxBlockHeaderPayload + 2) *
 		MaxBlockHeadersPerMsg)
 }
 

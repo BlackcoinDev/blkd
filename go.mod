@@ -36,6 +36,13 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 )
 
+// Local module replacements for the Blackcoin fork.
+replace (
+	github.com/btcsuite/btcd/chaincfg/v2 => ./chaincfg
+	github.com/btcsuite/btcd/chainhash/v2 => ./chainhash
+	github.com/btcsuite/btcd/wire/v2 => ./wire
+)
+
 // The retract statements below fixes an accidental push of the tags of a btcd
 // fork.
 retract (

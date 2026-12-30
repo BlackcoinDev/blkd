@@ -11,10 +11,12 @@ import (
 	"github.com/btcsuite/btcd/chainhash/v2"
 )
 
-// MaxBlockHeaderPayload is the maximum number of bytes a block header can be.
+// MaxBlockHeaderPayload is the maximum number of bytes a block header can be
+// on the wire.
 // Version 4 bytes + Timestamp 4 bytes + Bits 4 bytes + Nonce 4 bytes +
-// PrevBlock and MerkleRoot hashes.
-const MaxBlockHeaderPayload = 16 + (chainhash.HashSize * 2)
+// Flags 4 bytes + PrevBlock and MerkleRoot hashes.
+// Blackcoin: 84 bytes on the wire, 80 bytes on disk and for hashing.
+const MaxBlockHeaderPayload = 20 + (chainhash.HashSize * 2)
 
 // BlockHeader defines information about a block and is used in the bitcoin
 // block (MsgBlock) and headers (MsgHeaders) messages.
@@ -37,6 +39,11 @@ type BlockHeader struct {
 
 	// Nonce used to generate the block.
 	Nonce uint32
+
+	// Flags carries PoS metadata (e.g. BlockProofOfStake) on the wire for
+	// headers-first synchronization. It is excluded from the block hash and
+	// disk serialization.
+	Flags uint32
 }
 
 // blockHeaderLen is a constant that represents the number of bytes for a block
@@ -44,10 +51,15 @@ type BlockHeader struct {
 const blockHeaderLen = 80
 
 // BlockHash computes the block identifier hash for the given block header.
+// Blackcoin uses SHA256d for block versions > 6 and Scrypt for versions <= 6.
+// Flags is excluded from both hashes.
 func (h *BlockHeader) BlockHash() chainhash.Hash {
-	return chainhash.DoubleHashRaw(func(w io.Writer) error {
-		return writeBlockHeader(w, 0, h)
-	})
+	if h.Version > 6 {
+		return chainhash.DoubleHashRaw(func(w io.Writer) error {
+			return writeBlockHeader(w, 0, h)
+		})
+	}
+	return h.PoWHash()
 }
 
 // BtcDecode decodes r using the bitcoin protocol encoding into the receiver.
@@ -55,7 +67,7 @@ func (h *BlockHeader) BlockHash() chainhash.Hash {
 // See Deserialize for decoding block headers stored to disk, such as in a
 // database, as opposed to decoding block headers from the wire.
 func (h *BlockHeader) BtcDecode(r io.Reader, pver uint32, enc MessageEncoding) error {
-	return readBlockHeader(r, pver, h)
+	return readBlockHeaderWithFlags(r, pver, h)
 }
 
 // BtcEncode encodes the receiver to w using the bitcoin protocol encoding.
@@ -63,7 +75,7 @@ func (h *BlockHeader) BtcDecode(r io.Reader, pver uint32, enc MessageEncoding) e
 // See Serialize for encoding block headers to be stored to disk, such as in a
 // database, as opposed to encoding block headers for the wire.
 func (h *BlockHeader) BtcEncode(w io.Writer, pver uint32, enc MessageEncoding) error {
-	return writeBlockHeader(w, pver, h)
+	return writeBlockHeaderWithFlags(w, pver, h)
 }
 
 // Deserialize decodes a block header from r into the receiver using a format
@@ -159,6 +171,30 @@ func readBlockHeaderBuf(r io.Reader, pver uint32, bh *BlockHeader,
 	return nil
 }
 
+// readBlockHeaderWithFlags reads a wire block header including the trailing
+// 4-byte PoS nFlags field.
+func readBlockHeaderWithFlags(r io.Reader, pver uint32, bh *BlockHeader) error {
+	buf := binarySerializer.Borrow()
+	err := readBlockHeaderBufWithFlags(r, pver, bh, buf)
+	binarySerializer.Return(buf)
+	return err
+}
+
+// readBlockHeaderBufWithFlags reads a wire block header including the trailing
+// 4-byte PoS nFlags field using the provided >=8-byte buffer.
+func readBlockHeaderBufWithFlags(r io.Reader, pver uint32, bh *BlockHeader,
+	buf []byte) error {
+
+	if err := readBlockHeaderBuf(r, pver, bh, buf); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(r, buf[:4]); err != nil {
+		return err
+	}
+	bh.Flags = littleEndian.Uint32(buf[:4])
+	return nil
+}
+
 // writeBlockHeader writes a bitcoin block header to w.  See Serialize for
 // encoding block headers to be stored to disk, such as in a database, as
 // opposed to encoding for the wire.
@@ -212,4 +248,26 @@ func writeBlockHeaderBuf(w io.Writer, pver uint32, bh *BlockHeader,
 	}
 
 	return nil
+}
+
+// writeBlockHeaderWithFlags writes a wire block header including the trailing
+// 4-byte PoS nFlags field.
+func writeBlockHeaderWithFlags(w io.Writer, pver uint32, bh *BlockHeader) error {
+	buf := binarySerializer.Borrow()
+	err := writeBlockHeaderBufWithFlags(w, pver, bh, buf)
+	binarySerializer.Return(buf)
+	return err
+}
+
+// writeBlockHeaderBufWithFlags writes a wire block header including the
+// trailing 4-byte PoS nFlags field using the provided >=8-byte buffer.
+func writeBlockHeaderBufWithFlags(w io.Writer, pver uint32, bh *BlockHeader,
+	buf []byte) error {
+
+	if err := writeBlockHeaderBuf(w, pver, bh, buf); err != nil {
+		return err
+	}
+	littleEndian.PutUint32(buf[:4], bh.Flags)
+	_, err := w.Write(buf[:4])
+	return err
 }

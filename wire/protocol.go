@@ -176,14 +176,14 @@ type BitcoinNet uint32
 // this package does not provide that functionality since it's generally a
 // better idea to simply disconnect clients that are misbehaving over TCP.
 const (
-	// MainNet represents the main bitcoin network.
-	MainNet BitcoinNet = 0xd9b4bef9
+	// MainNet represents the main Blackcoin network (70 35 22 05).
+	MainNet BitcoinNet = 0x05223570
 
-	// TestNet represents the regression test network.
-	TestNet BitcoinNet = 0xdab5bffa
+	// TestNet represents the Blackcoin regression test network (70 35 22 06).
+	TestNet BitcoinNet = 0x06223570
 
-	// TestNet3 represents the test network (version 3).
-	TestNet3 BitcoinNet = 0x0709110b
+	// TestNet3 represents the Blackcoin test network (cd f2 c0 ef).
+	TestNet3 BitcoinNet = 0xefc0f2cd
 
 	// TestNet4 represents the test network (version 4).
 	TestNet4 BitcoinNet = 0x283f161c
