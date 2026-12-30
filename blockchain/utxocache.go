@@ -361,6 +361,11 @@ func (s *utxoCache) fetchEntries(outpoints []wire.OutPoint) ([]*UtxoEntry, error
 // entries since it's possible it has changed during a reorg.
 func (s *utxoCache) addTxOut(outpoint wire.OutPoint, txOut *wire.TxOut, isCoinBase bool,
 	blockHeight int32) error {
+	return s.addTxOutWithMeta(outpoint, txOut, isCoinBase, false, 0, blockHeight)
+}
+
+func (s *utxoCache) addTxOutWithMeta(outpoint wire.OutPoint, txOut *wire.TxOut, isCoinBase bool,
+	isCoinStake bool, txTime uint32, blockHeight int32) error {
 
 	// Don't add provably unspendable outputs.
 	if txscript.IsUnspendable(txOut.PkScript) {
@@ -380,9 +385,13 @@ func (s *utxoCache) addTxOut(outpoint wire.OutPoint, txOut *wire.TxOut, isCoinBa
 	copy(entry.pkScript, txOut.PkScript)
 
 	entry.blockHeight = blockHeight
+	entry.txTime = txTime
 	entry.packedFlags = tfFresh | tfModified
 	if isCoinBase {
 		entry.packedFlags |= tfCoinBase
+	}
+	if isCoinStake {
+		entry.packedFlags |= tfCoinStake
 	}
 
 	s.cachedEntries.put(outpoint, entry, s.totalEntryMemory)
@@ -399,6 +408,8 @@ func (s *utxoCache) addTxOuts(tx *btcutil.Tx, blockHeight int32) error {
 	// Loop all of the transaction outputs and add those which are not
 	// provably unspendable.
 	isCoinBase := IsCoinBase(tx)
+	isCoinStake := IsCoinStake(tx)
+	txTime := uint32(txUnixTime(tx.MsgTx()))
 	prevOut := wire.OutPoint{Hash: *tx.Hash()}
 	for txOutIdx, txOut := range tx.MsgTx().TxOut {
 		// Update existing entries.  All fields are updated because it's
@@ -407,7 +418,7 @@ func (s *utxoCache) addTxOuts(tx *btcutil.Tx, blockHeight int32) error {
 		// same hash.  This is allowed so long as the previous
 		// transaction is fully spent.
 		prevOut.Index = uint32(txOutIdx)
-		err := s.addTxOut(prevOut, txOut, isCoinBase, blockHeight)
+		err := s.addTxOutWithMeta(prevOut, txOut, isCoinBase, isCoinStake, txTime, blockHeight)
 		if err != nil {
 			return err
 		}
@@ -437,10 +448,12 @@ func (s *utxoCache) addTxIn(txIn *wire.TxIn, stxos *[]SpentTxOut) error {
 	if stxos != nil {
 		// Populate the stxo details using the utxo entry.
 		stxo := SpentTxOut{
-			Amount:     entry.Amount(),
-			PkScript:   entry.PkScript(),
-			Height:     entry.BlockHeight(),
-			IsCoinBase: entry.IsCoinBase(),
+			Amount:      entry.Amount(),
+			PkScript:    entry.PkScript(),
+			Height:      entry.BlockHeight(),
+			IsCoinBase:  entry.IsCoinBase(),
+			IsCoinStake: entry.IsCoinStake(),
+			TxTime:      entry.TxTime(),
 		}
 
 		*stxos = append(*stxos, stxo)

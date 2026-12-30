@@ -25,3 +25,11 @@ require (
 	golang.org/x/sys v0.48.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace (
+	github.com/btcsuite/btcd/address/v2 => ../address
+	github.com/btcsuite/btcd/chaincfg/v2 => ../chaincfg
+	github.com/btcsuite/btcd/chainhash/v2 => ../chainhash
+	github.com/btcsuite/btcd/txscript/v2 => ../txscript
+	github.com/btcsuite/btcd/wire/v2 => ../wire
+)

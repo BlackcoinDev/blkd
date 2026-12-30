@@ -295,37 +295,26 @@ func CheckTransactionSanity(tx *btcutil.Tx) error {
 	// as a satoshi.  One bitcoin is a quantity of satoshi as defined by the
 	// SatoshiPerBitcoin constant.
 	var totalSatoshi int64
+	isCB := IsCoinBase(tx)
+	isCS := IsCoinStake(tx)
 	for _, txOut := range msgTx.TxOut {
+		if txOut.IsEmpty() && !isCB && !isCS {
+			return ruleError(ErrBadTxOutValue,
+				"non-coinbase/non-coinstake transaction contains empty output")
+		}
 		satoshi := txOut.Value
 		if satoshi < 0 {
 			str := fmt.Sprintf("transaction output has negative "+
 				"value of %v", satoshi)
 			return ruleError(ErrBadTxOutValue, str)
 		}
-		if satoshi > btcutil.MaxSatoshi {
-			str := fmt.Sprintf("transaction output value is "+
-				"higher than max allowed value: %v > %v ",
-				satoshi, btcutil.MaxSatoshi)
-			return ruleError(ErrBadTxOutValue, str)
-		}
-
-		// Two's complement int64 overflow guarantees that any overflow
-		// is detected and reported.  This is impossible for Bitcoin, but
-		// perhaps possible if an alt increases the total money supply.
-		totalSatoshi += satoshi
-		if totalSatoshi < 0 {
+		if satoshi > MaxBlackcoinMoney-totalSatoshi {
 			str := fmt.Sprintf("total value of all transaction "+
 				"outputs exceeds max allowed value of %v",
-				btcutil.MaxSatoshi)
+				MaxBlackcoinMoney)
 			return ruleError(ErrBadTxOutValue, str)
 		}
-		if totalSatoshi > btcutil.MaxSatoshi {
-			str := fmt.Sprintf("total value of all transaction "+
-				"outputs is %v which is higher than max "+
-				"allowed value of %v", totalSatoshi,
-				btcutil.MaxSatoshi)
-			return ruleError(ErrBadTxOutValue, str)
-		}
+		totalSatoshi += satoshi
 	}
 
 	// Check for duplicate transaction inputs.
@@ -534,7 +523,13 @@ func CheckBlockHeaderSanity(header *wire.BlockHeader, powLimit *big.Int,
 func checkBlockSanity(block *btcutil.Block, powLimit *big.Int, timeSource MedianTimeSource, flags BehaviorFlags) error {
 	msgBlock := block.MsgBlock()
 	header := &msgBlock.Header
-	err := CheckBlockHeaderSanity(header, powLimit, timeSource, flags)
+	// Skip PoW hash check for Proof-of-Stake blocks (verified via
+	// CheckProofOfStake during block connection).
+	headerFlags := flags
+	if msgBlock.IsProofOfStake() {
+		headerFlags |= BFNoPoWCheck
+	}
+	err := CheckBlockHeaderSanity(header, powLimit, timeSource, headerFlags)
 	if err != nil {
 		return err
 	}
@@ -791,13 +786,9 @@ func CheckBlockHeaderContext(header *wire.BlockHeader, prevNode HeaderCtx,
 		}
 	}
 
-	// Reject outdated block versions once a majority of the network
-	// has upgraded.  These were originally voted on by BIP0034,
-	// BIP0065, and BIP0066.
-	if header.Version < 2 && blockHeight >= params.BIP0034Height ||
-		header.Version < 3 && blockHeight >= params.BIP0066Height ||
-		header.Version < 4 && blockHeight >= params.BIP0065Height {
-
+	// Blackcoin: reject block version < 7 once Protocol V2 is active.
+	// Early PoW blocks (v1..v6) are allowed prior to Protocol V2.
+	if header.Version < 7 && params.Blackcoin.IsProtocolV2(header.Timestamp.Unix()) {
 		str := "new blocks with version %d are no longer valid"
 		str = fmt.Sprintf(str, header.Version)
 		return ruleError(ErrBlockVersionTooOld, str)
@@ -871,14 +862,66 @@ func assertNoTimeWarp(blockHeight, blocksPerReTarget int32, headerTimestamp,
 //
 // This function MUST be called with the chain state lock held (for writes).
 func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode, flags BehaviorFlags) error {
-	// Perform all block header related validation checks.
 	header := &block.MsgBlock().Header
-	err := CheckBlockHeaderContext(header, prevNode, flags, b, false)
-	if err != nil {
+	blockHeight := prevNode.height + 1
+	blockTimeUnix := header.Timestamp.Unix()
+	isPoS := block.MsgBlock().IsProofOfStake()
+	fastAdd := flags&BFFastAdd == BFFastAdd
+
+	// Blackcoin header rules dependent on block body (nFlags is not covered
+	// by the block hash).
+	if !fastAdd {
+		if header.Version < 7 && b.chainParams.Blackcoin.IsProtocolV2(blockTimeUnix) {
+			return ruleError(ErrBlockVersionTooOld, fmt.Sprintf(
+				"bad block version %d under Protocol V2", header.Version))
+		}
+
+		expectedBits := GetNextBlackcoinTargetRequired(prevNode, b.chainParams, isPoS)
+		if header.Bits != expectedBits {
+			return ruleError(ErrUnexpectedDifficulty, fmt.Sprintf(
+				"block difficulty of %08x is not the expected value of %08x",
+				header.Bits, expectedBits))
+		}
+
+		if b.bestChain.Height()-blockHeight >= b.chainParams.Blackcoin.MaxReorganizationDepth {
+			return ruleError(ErrMaxReorgDepth, fmt.Sprintf(
+				"forked chain older than max reorganization depth at height %d",
+				blockHeight))
+		}
+
+		if blockHeight > b.chainParams.Blackcoin.LastPOWBlock && !isPoS {
+			return ruleError(ErrPoWRejected, fmt.Sprintf(
+				"proof-of-work block rejected after height %d",
+				b.chainParams.Blackcoin.LastPOWBlock))
+		}
+
+		if blockHeight > b.chainParams.Blackcoin.LastPOWBlock &&
+			!CheckStakeBlockTimestamp(blockTimeUnix, b.chainParams) {
+			return ruleError(ErrBadCoinstakeTime,
+				"incorrect proof-of-stake block timestamp")
+		}
+
+		medianTime := CalcPastMedianTime(prevNode)
+		if !header.Timestamp.After(medianTime) {
+			return ruleError(ErrTimeTooOld, fmt.Sprintf(
+				"block timestamp of %v is not after expected %v",
+				header.Timestamp, medianTime))
+		}
+
+		maxTime := FutureDrift(b.bestChain.Height(), b.timeSource.AdjustedTime().Unix(), b.chainParams)
+		if blockTimeUnix > maxTime {
+			return ruleError(ErrTimeTooNew, fmt.Sprintf(
+				"block timestamp %d exceeds FutureDrift limit %d",
+				blockTimeUnix, maxTime))
+		}
+	}
+
+	// Verify checkpoints via CheckBlockHeaderContext while bypassing
+	// Bitcoin's PoW retarget check.
+	if err := CheckBlockHeaderContext(header, prevNode, flags|BFFastAdd, b, false); err != nil {
 		return err
 	}
 
-	fastAdd := flags&BFFastAdd == BFFastAdd
 	if !fastAdd {
 		// Obtain the latest state of the deployed CSV soft-fork in
 		// order to properly guard the new validation behavior based on
@@ -895,10 +938,6 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 		if csvState == ThresholdActive {
 			blockTime = CalcPastMedianTime(prevNode)
 		}
-
-		// The height of this block is one more than the referenced
-		// previous block.
-		blockHeight := prevNode.height + 1
 
 		// Ensure all transactions in the block are finalized.
 		for _, tx := range block.Transactions() {
@@ -954,6 +993,13 @@ func (b *BlockChain) checkBlockContext(block *btcutil.Block, prevNode *blockNode
 				return ruleError(ErrUnexpectedWitness,
 					"block contains witness data before segwit activation")
 			}
+		}
+	}
+
+	// Protocol V3.2: reject outputs with unknown witness versions (> 1).
+	if b.chainParams.Blackcoin.IsProtocolV3_2(blockTimeUnix) {
+		if err := CheckUnknownWitnessVersions(block); err != nil {
+			return err
 		}
 	}
 
@@ -1021,14 +1067,45 @@ func (b *BlockChain) checkBIP0030(node *blockNode, block *btcutil.Block, view *U
 // NOTE: The transaction MUST have already been sanity checked with the
 // CheckTransactionSanity function prior to calling this function.
 func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpoint, chainParams *chaincfg.Params) (int64, error) {
+	return CheckBlackcoinTransactionInputs(tx, txHeight, utxoView, chainParams, 0)
+}
+
+// CheckBlackcoinTransactionInputs validates transaction inputs with Blackcoin
+// maturity (coinbase + coinstake, 0 pre-V3.1), input timestamp ordering,
+// MAX_MONEY = INT64_MAX, and Protocol V3.1+ minimum fee rules.
+func CheckBlackcoinTransactionInputs(tx *btcutil.Tx, txHeight int32,
+	utxoView *UtxoViewpoint, chainParams *chaincfg.Params,
+	nBlockTime int64) (int64, error) {
+
 	// Coinbase transactions have no inputs.
 	if IsCoinBase(tx) {
 		return 0, nil
 	}
 
+	msgTx := tx.MsgTx()
+	nTimeTx := txUnixTime(msgTx)
+	if nTimeTx == 0 && !wire.HasTxTimestamp(msgTx.Version) {
+		if nBlockTime != 0 {
+			nTimeTx = nBlockTime
+		} else {
+			nTimeTx = time.Now().Unix()
+		}
+	}
+
+	isV3_2 := nBlockTime != 0 && chainParams.Blackcoin.IsProtocolV3_2(nBlockTime)
+	nRuleTime := nTimeTx
+	if isV3_2 {
+		nRuleTime = nBlockTime
+	}
+
+	// Pre-V3.1 blocks historically had 0 maturity (preserved for IBD replay).
+	var maturity int32
+	if isV3_2 || chainParams.Blackcoin.IsProtocolV3_1(nTimeTx) {
+		maturity = int32(chainParams.CoinbaseMaturity)
+	}
+
 	var totalSatoshiIn int64
-	for txInIndex, txIn := range tx.MsgTx().TxIn {
-		// Ensure the referenced input transaction is available.
+	for txInIndex, txIn := range msgTx.TxIn {
 		utxo := utxoView.LookupEntry(txIn.PreviousOutPoint)
 		if utxo == nil || utxo.IsSpent() {
 			str := fmt.Sprintf("output %v referenced from "+
@@ -1038,67 +1115,43 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 			return 0, ruleError(ErrMissingTxOut, str)
 		}
 
-		// Ensure the transaction is not spending coins which have not
-		// yet reached the required coinbase maturity.
-		if utxo.IsCoinBase() {
+		// Both coinbase and coinstake outputs require maturity (V3.1+).
+		if utxo.IsCoinBase() || utxo.IsCoinStake() {
 			originHeight := utxo.BlockHeight()
 			blocksSincePrev := txHeight - originHeight
-			coinbaseMaturity := int32(chainParams.CoinbaseMaturity)
-			if blocksSincePrev < coinbaseMaturity {
-				str := fmt.Sprintf("tried to spend coinbase "+
-					"transaction output %v from height %v "+
-					"at height %v before required maturity "+
-					"of %v blocks", txIn.PreviousOutPoint,
-					originHeight, txHeight,
-					coinbaseMaturity)
+			if blocksSincePrev < maturity {
+				str := fmt.Sprintf("tried to spend coinbase/coinstake "+
+					"output %v from height %v at height %v before "+
+					"required maturity of %v blocks", txIn.PreviousOutPoint,
+					originHeight, txHeight, maturity)
 				return 0, ruleError(ErrImmatureSpend, str)
 			}
 		}
 
-		// Ensure the transaction amounts are in range.  Each of the
-		// output values of the input transactions must not be negative
-		// or more than the max allowed per transaction.  All amounts in
-		// a transaction are in a unit value known as a satoshi.  One
-		// bitcoin is a quantity of satoshi as defined by the
-		// SatoshiPerBitcoin constant.
-		originTxSatoshi := utxo.Amount()
-		if originTxSatoshi < 0 {
-			str := fmt.Sprintf("transaction output has negative "+
-				"value of %v", btcutil.Amount(originTxSatoshi))
-			return 0, ruleError(ErrBadTxOutValue, str)
-		}
-		if originTxSatoshi > btcutil.MaxSatoshi {
-			str := fmt.Sprintf("transaction output value is "+
-				"higher than max allowed value: %v > %v ",
-				btcutil.Amount(originTxSatoshi),
-				btcutil.MaxSatoshi)
-			return 0, ruleError(ErrBadTxOutValue, str)
+		// Check input transaction timestamp ordering.
+		if int64(utxo.TxTime()) > nTimeTx {
+			return 0, ruleError(ErrTxTimeViolation,
+				"transaction timestamp earlier than input")
 		}
 
-		// The total of all outputs must not be more than the max
-		// allowed per transaction.  Also, we could potentially overflow
-		// the accumulator so check for overflow.
-		lastSatoshiIn := totalSatoshiIn
-		totalSatoshiIn += originTxSatoshi
-		if totalSatoshiIn < lastSatoshiIn ||
-			totalSatoshiIn > btcutil.MaxSatoshi {
-			str := fmt.Sprintf("total value of all transaction "+
-				"inputs is %v which is higher than max "+
-				"allowed value of %v", totalSatoshiIn,
-				btcutil.MaxSatoshi)
-			return 0, ruleError(ErrBadTxOutValue, str)
+		originTxSatoshi := utxo.Amount()
+		if originTxSatoshi < 0 || originTxSatoshi > MaxBlackcoinMoney-totalSatoshiIn {
+			return 0, ruleError(ErrBadTxOutValue,
+				"transaction input values out of range")
 		}
+		totalSatoshiIn += originTxSatoshi
 	}
 
-	// Calculate the total output amount for this transaction.  It is safe
-	// to ignore overflow and out of range errors here because those error
-	// conditions would have already been caught by checkTransactionSanity.
+	if IsCoinStake(tx) {
+		// Coinstake mints subsidy + fees; validated at block level.
+		return 0, nil
+	}
+
 	var totalSatoshiOut int64
-	for _, txOut := range tx.MsgTx().TxOut {
+	for _, txOut := range msgTx.TxOut {
 		totalSatoshiOut += txOut.Value
 	}
 
-	// Ensure the transaction does not spend more than its inputs.
 	if totalSatoshiIn < totalSatoshiOut {
 		str := fmt.Sprintf("total value of all transaction inputs for "+
 			"transaction %v is %v which is less than the amount "+
@@ -1106,26 +1159,29 @@ func CheckTransactionInputs(tx *btcutil.Tx, txHeight int32, utxoView *UtxoViewpo
 		return 0, ruleError(ErrSpendTooHigh, str)
 	}
 
-	// NOTE: bitcoind checks if the transaction fees are < 0 here, but that
-	// is an impossible condition because of the check above that ensures
-	// the inputs are >= the outputs.
-	txFeeInSatoshi := totalSatoshiIn - totalSatoshiOut
-	return txFeeInSatoshi, nil
+	txFee := totalSatoshiIn - totalSatoshiOut
+	if chainParams.Blackcoin.IsProtocolV3_1(nRuleTime) {
+		minFee := CalcBlackcoinMinFee(tx, nRuleTime, chainParams)
+		if txFee < minFee {
+			return 0, ruleError(ErrFeeTooLow, fmt.Sprintf(
+				"transaction fee %d is below consensus minimum %d",
+				txFee, minFee))
+		}
+	}
+	return txFee, nil
 }
 
-// blockScriptFlags returns the script rules active for node's block. The same
-// rules are used for new blocks and stored-chain checks.
+// blockScriptFlags returns the script rules active for node's block, matching
+// GetBlockScriptFlags() in Blackcoin More v29.x-dev.
 func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, error) {
-	var flags txscript.ScriptFlags
-	if node.timestamp >= txscript.Bip16Activation.Unix() {
-		flags |= txscript.ScriptBip16
-	}
+	// Blackcoin: P2SH, DERSIG, and LOW_S are always consensus-enforced.
+	flags := txscript.ScriptBip16 |
+		txscript.ScriptVerifyDERSignatures |
+		txscript.ScriptVerifyLowS
 
-	if node.version >= 3 && node.height >= b.chainParams.BIP0066Height {
-		flags |= txscript.ScriptVerifyDERSignatures
-	}
-	if node.version >= 4 && node.height >= b.chainParams.BIP0065Height {
-		flags |= txscript.ScriptVerifyCheckLockTimeVerify
+	if b.chainParams.Blackcoin.IsProtocolV3(node.timestamp) {
+		flags |= txscript.ScriptVerifyCheckLockTimeVerify |
+			txscript.ScriptStrictMultiSig
 	}
 
 	csvState, err := b.deploymentState(node.parent, chaincfg.DeploymentCSV)
@@ -1141,7 +1197,7 @@ func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, er
 		return 0, err
 	}
 	if segwitState == ThresholdActive {
-		flags |= txscript.ScriptVerifyWitness | txscript.ScriptStrictMultiSig
+		flags |= txscript.ScriptVerifyWitness
 	}
 
 	taprootState, err := b.deploymentState(node.parent, chaincfg.DeploymentTaproot)
@@ -1150,6 +1206,11 @@ func (b *BlockChain) blockScriptFlags(node *blockNode) (txscript.ScriptFlags, er
 	}
 	if taprootState == ThresholdActive {
 		flags |= txscript.ScriptVerifyTaproot
+	}
+
+	// Protocol V3.2: reject spending unknown/upgradable witness programs.
+	if b.chainParams.Blackcoin.IsProtocolV3_2(node.timestamp) {
+		flags |= txscript.ScriptVerifyDiscourageUpgradeableWitnessProgram
 	}
 
 	return flags, nil
@@ -1227,6 +1288,32 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	enforceBIP0016 := scriptFlags&txscript.ScriptBip16 != 0
 	enforceSegWit := scriptFlags&txscript.ScriptVerifyWitness != 0
 
+	// Blackcoin: validate PoS stake kernel and coinstake input 0 signature
+	// under Protocol V3+.
+	isPoS := block.MsgBlock().IsProofOfStake()
+	blockTime := block.MsgBlock().Header.Timestamp.Unix()
+	isV3 := b.chainParams.Blackcoin.IsProtocolV3(blockTime)
+	isV3_2 := b.chainParams.Blackcoin.IsProtocolV3_2(blockTime)
+	if isPoS && isV3 {
+		cs := block.Transactions()[1]
+		csTime := txUnixTime(cs.MsgTx())
+		if csTime == 0 {
+			csTime = blockTime
+		}
+		stakeFlags := txscript.ScriptBip16
+		if scriptFlags&txscript.ScriptVerifyWitness != 0 {
+			stakeFlags |= txscript.ScriptVerifyWitness
+		}
+		if scriptFlags&txscript.ScriptVerifyTaproot != 0 {
+			stakeFlags |= txscript.ScriptVerifyTaproot
+		}
+		if err := CheckProofOfStake(node.parent, cs, block.MsgBlock().Header.Bits,
+			view, uint32(csTime), b.chainParams, stakeFlags, b.sigCache,
+			b.hashCache); err != nil {
+			return err
+		}
+	}
+
 	// Count signature operations and check inputs in block order. This makes
 	// outputs available only after their creating transaction is checked.
 	// The preliminary block sanity checks count signature operations without
@@ -1234,21 +1321,21 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 	transactions := block.Transactions()
 	totalSigOpCost := 0
 	var totalFees int64
+	var actualStakeReward int64
+	totalBlockIn := new(big.Int)
+	totalBlockOut := new(big.Int)
+	var checkBlockTime int64
+	if isV3_2 {
+		checkBlockTime = blockTime
+	}
+
 	for i, tx := range transactions {
-		// Since the first (and only the first) transaction has
-		// already been verified to be a coinbase transaction,
-		// use i == 0 as an optimization for the flag to
-		// countP2SHSigOps for whether or not the transaction is
-		// a coinbase transaction rather than having to do a
-		// full coinbase check again.
 		sigOpCost, err := GetSigOpCost(tx, i == 0, view, enforceBIP0016,
 			enforceSegWit)
 		if err != nil {
 			return err
 		}
 
-		// Check for overflow or going over the limits.  We have to do
-		// this on every loop iteration to avoid overflow.
 		lastSigOpCost := totalSigOpCost
 		totalSigOpCost += sigOpCost
 		if totalSigOpCost < lastSigOpCost || totalSigOpCost > MaxBlockSigOpsCost {
@@ -1258,48 +1345,89 @@ func (b *BlockChain) checkConnectBlock(node *blockNode, block *btcutil.Block, vi
 			return ruleError(ErrTooManySigOps, str)
 		}
 
-		// Check the transaction inputs and accumulate the total fees.
-		txFee, err := CheckTransactionInputs(tx, node.height, view,
-			b.chainParams)
+		var txInSum, txOutSum int64
+		for _, txOut := range tx.MsgTx().TxOut {
+			txOutSum += txOut.Value
+		}
+		if !IsCoinBase(tx) {
+			for _, txIn := range tx.MsgTx().TxIn {
+				entry := view.LookupEntry(txIn.PreviousOutPoint)
+				if entry != nil {
+					txInSum += entry.Amount()
+				}
+			}
+		}
+
+		txFee, err := CheckBlackcoinTransactionInputs(tx, node.height, view,
+			b.chainParams, checkBlockTime)
 		if err != nil {
 			return err
 		}
-
-		// Sum the total fees and ensure we don't overflow the
-		// accumulator.
-		lastTotalFees := totalFees
-		totalFees += txFee
-		if totalFees < lastTotalFees {
+		if txFee > MaxBlackcoinMoney-totalFees {
 			return ruleError(ErrBadFees, "total fees for block "+
 				"overflows accumulator")
 		}
+		totalFees += txFee
 
-		// Add all of the outputs for this transaction which are not
-		// provably unspendable as available utxos.  Also, the passed
-		// spent txos slice is updated to contain an entry for each
-		// spent txout in the order each transaction spends them.
+		if !IsCoinBase(tx) {
+			if IsCoinStake(tx) {
+				actualStakeReward = txOutSum - txInSum
+			} else if !isV3_2 {
+				// Preserve pre-V3.2 historical double-fee counting so the
+				// 7 November 2026 mainnet blocks replay cleanly from genesis.
+				extraFee := txInSum - txOutSum
+				if extraFee < 0 || extraFee > MaxBlackcoinMoney-totalFees {
+					return ruleError(ErrBadFees, "accumulated fee in block out of range")
+				}
+				totalFees += extraFee
+			}
+			totalBlockIn.Add(totalBlockIn, big.NewInt(txInSum))
+		}
+		totalBlockOut.Add(totalBlockOut, big.NewInt(txOutSum))
+
 		err = view.connectTransaction(tx, node.height, stxos)
 		if err != nil {
 			return err
 		}
 	}
 
-	// The total output values of the coinbase transaction must not exceed
-	// the expected subsidy value plus total transaction fees gained from
-	// mining the block.  It is safe to ignore overflow and out of range
-	// errors here because those error conditions would have already been
-	// caught by checkTransactionSanity.
-	var totalSatoshiOut int64
-	for _, txOut := range transactions[0].MsgTx().TxOut {
-		totalSatoshiOut += txOut.Value
+	if !isPoS {
+		var totalSatoshiOut int64
+		for _, txOut := range transactions[0].MsgTx().TxOut {
+			totalSatoshiOut += txOut.Value
+		}
+		subsidy := CalcBlackcoinBlockSubsidy(false)
+		if totalFees > MaxBlackcoinMoney-subsidy {
+			return ruleError(ErrBadFees, "accumulated fee out of range")
+		}
+		expectedSatoshiOut := subsidy + totalFees
+		if totalSatoshiOut > expectedSatoshiOut {
+			return ruleError(ErrBadCoinbaseValue, fmt.Sprintf(
+				"coinbase transaction for block pays %v which is more than expected value of %v",
+				totalSatoshiOut, expectedSatoshiOut))
+		}
 	}
-	expectedSatoshiOut := CalcBlockSubsidy(node.height, b.chainParams) +
-		totalFees
-	if totalSatoshiOut > expectedSatoshiOut {
-		str := fmt.Sprintf("coinbase transaction for block pays %v "+
-			"which is more than expected value of %v",
-			totalSatoshiOut, expectedSatoshiOut)
-		return ruleError(ErrBadCoinbaseValue, str)
+
+	if isPoS && isV3 {
+		subsidy := CalcBlackcoinBlockSubsidy(true)
+		if totalFees > MaxBlackcoinMoney-subsidy {
+			return ruleError(ErrBadFees, "accumulated fee out of range")
+		}
+		maxReward := subsidy + totalFees
+		if actualStakeReward > maxReward {
+			return ruleError(ErrBadCoinbaseValue, fmt.Sprintf(
+				"coinstake pays %v which is more than expected value of %v",
+				actualStakeReward, maxReward))
+		}
+	}
+
+	// Protocol V3.2: block-level conservation-of-money invariant.
+	if isV3_2 {
+		maxOut := new(big.Int).Add(totalBlockIn, big.NewInt(CalcBlackcoinBlockSubsidy(isPoS)))
+		if totalBlockOut.Cmp(maxOut) > 0 {
+			return ruleError(ErrBlockInflation,
+				"block net emission exceeds subsidy")
+		}
 	}
 
 	// Skip scripts only when the best header chain proves this block is an

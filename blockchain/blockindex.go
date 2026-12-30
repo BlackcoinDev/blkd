@@ -99,11 +99,13 @@ type blockNode struct {
 	// reconstructing headers from memory.  These must be treated as
 	// immutable and are intentionally ordered to avoid padding on 64-bit
 	// platforms.
-	version    int32
-	bits       uint32
-	nonce      uint32
-	timestamp  int64
-	merkleRoot chainhash.Hash
+	version       int32
+	bits          uint32
+	nonce         uint32
+	flags         uint32
+	timestamp     int64
+	merkleRoot    chainhash.Hash
+	stakeModifier chainhash.Hash
 
 	// status is a bitfield representing the validation state of the block. The
 	// status field, unlike the other fields, may be written to and so should
@@ -123,6 +125,7 @@ func initBlockNode(node *blockNode, blockHeader *wire.BlockHeader, parent *block
 		version:    blockHeader.Version,
 		bits:       blockHeader.Bits,
 		nonce:      blockHeader.Nonce,
+		flags:      blockHeader.Flags,
 		timestamp:  blockHeader.Timestamp.Unix(),
 		merkleRoot: blockHeader.MerkleRoot,
 	}
@@ -152,9 +155,21 @@ func (node *blockNode) Equals(other *blockNode) bool {
 		node.version == other.version &&
 		node.bits == other.bits &&
 		node.nonce == other.nonce &&
+		node.flags == other.flags &&
 		node.timestamp == other.timestamp &&
 		node.merkleRoot == other.merkleRoot &&
+		node.stakeModifier == other.stakeModifier &&
 		node.status == other.status
+}
+
+// IsProofOfStake reports whether this block node represents a PoS block.
+func (node *blockNode) IsProofOfStake() bool {
+	return node.flags&wire.BlockProofOfStake != 0
+}
+
+// IsProofOfWork reports whether this block node represents a PoW block.
+func (node *blockNode) IsProofOfWork() bool {
+	return !node.IsProofOfStake()
 }
 
 // Header constructs a block header from the node and returns it.
@@ -173,6 +188,7 @@ func (node *blockNode) Header() wire.BlockHeader {
 		Timestamp:  time.Unix(node.timestamp, 0),
 		Bits:       node.bits,
 		Nonce:      node.nonce,
+		Flags:      node.flags,
 	}
 }
 

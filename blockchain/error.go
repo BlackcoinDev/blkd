@@ -229,6 +229,45 @@ const (
 	// been found to violate a consensus rule, as opposed to having an
 	// invalid ancestor.
 	ErrKnownInvalidBlock
+
+	// ErrBadBlockSignature indicates a PoS block signature is missing or
+	// invalid, or a PoW block unexpectedly carries a signature.
+	ErrBadBlockSignature
+
+	// ErrBadCoinstake indicates a malformed or misplaced coinstake
+	// transaction (or non-empty coinbase in a PoS block).
+	ErrBadCoinstake
+
+	// ErrBadCoinstakeTime indicates a coinstake or PoS block timestamp
+	// violates Protocol V2 masking or equality rules.
+	ErrBadCoinstakeTime
+
+	// ErrBadStakeKernel indicates CheckProofOfStake failed (missing,
+	// immature, bad signature, or kernel hash above weighted target).
+	ErrBadStakeKernel
+
+	// ErrBlockInflation indicates a Protocol V3.2+ block creates net new
+	// coins exceeding its block subsidy.
+	ErrBlockInflation
+
+	// ErrUnknownWitnessVersion indicates a Protocol V3.2+ block creates an
+	// output with an unknown witness version (> 1).
+	ErrUnknownWitnessVersion
+
+	// ErrPoWRejected indicates a Proof-of-Work block after LastPOWBlock.
+	ErrPoWRejected
+
+	// ErrTxTimeViolation indicates a transaction timestamp violates
+	// Blackcoin ordering rules against its inputs or containing block.
+	ErrTxTimeViolation
+
+	// ErrFeeTooLow indicates a Protocol V3.1+ transaction pays less than
+	// the consensus minimum fee.
+	ErrFeeTooLow
+
+	// ErrMaxReorgDepth indicates a fork extends older than
+	// MaxReorganizationDepth.
+	ErrMaxReorgDepth
 )
 
 // Map of ErrorCode values back to their constant names for pretty printing.
@@ -276,7 +315,18 @@ var errorCodeStrings = map[ErrorCode]string{
 	ErrPreviousBlockUnknown:      "ErrPreviousBlockUnknown",
 	ErrInvalidAncestorBlock:      "ErrInvalidAncestorBlock",
 	ErrPrevBlockNotBest:          "ErrPrevBlockNotBest",
+	ErrTimewarpAttack:            "ErrTimewarpAttack",
 	ErrKnownInvalidBlock:         "ErrKnownInvalidBlock",
+	ErrBadBlockSignature:         "ErrBadBlockSignature",
+	ErrBadCoinstake:              "ErrBadCoinstake",
+	ErrBadCoinstakeTime:          "ErrBadCoinstakeTime",
+	ErrBadStakeKernel:            "ErrBadStakeKernel",
+	ErrBlockInflation:            "ErrBlockInflation",
+	ErrUnknownWitnessVersion:     "ErrUnknownWitnessVersion",
+	ErrPoWRejected:               "ErrPoWRejected",
+	ErrTxTimeViolation:           "ErrTxTimeViolation",
+	ErrFeeTooLow:                 "ErrFeeTooLow",
+	ErrMaxReorgDepth:             "ErrMaxReorgDepth",
 }
 
 // String returns the ErrorCode as a human-readable name.

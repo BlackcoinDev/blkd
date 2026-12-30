@@ -608,6 +608,17 @@ func (b *BlockChain) connectBlock(node *blockNode, block *btcutil.Block,
 		return err
 	}
 
+	// Set Blackcoin PoS flag and rolling stake modifier before snapshotting.
+	if block.MsgBlock().IsProofOfStake() {
+		node.flags |= wire.BlockProofOfStake
+		node.stakeModifier = ComputeStakeModifier(
+			node.parent,
+			block.MsgBlock().Transactions[1].TxIn[0].PreviousOutPoint.Hash,
+		)
+	} else {
+		node.stakeModifier = ComputeStakeModifier(node.parent, *block.Hash())
+	}
+
 	// Generate a new best state snapshot that will be used to update the
 	// database and later memory if all database updates are successful.
 	b.stateLock.RLock()
@@ -2308,8 +2319,9 @@ func New(config *Config) (*BlockChain, error) {
 
 	// Generate a checkpoint by height map from the provided checkpoints
 	// and assert the provided checkpoints are sorted by height as required.
+	// Initialize to -1 so a checkpoint at genesis (height 0) is accepted.
 	var checkpointsByHeight map[int32]*chaincfg.Checkpoint
-	var prevCheckpointHeight int32
+	prevCheckpointHeight := int32(-1)
 	if len(config.Checkpoints) > 0 {
 		checkpointsByHeight = make(map[int32]*chaincfg.Checkpoint)
 		for i := range config.Checkpoints {

@@ -255,6 +255,12 @@ type SpentTxOut struct {
 
 	// Denotes if the creating tx is a coinbase.
 	IsCoinBase bool
+
+	// Denotes if the creating tx is a coinstake (Blackcoin PoS).
+	IsCoinStake bool
+
+	// Serialized nTime of the creating tx (0 for v2+ transactions).
+	TxTime uint32
 }
 
 // FetchSpendJournal attempts to retrieve the spend journal, or the set of
@@ -284,12 +290,13 @@ func (b *BlockChain) FetchSpendJournal(targetBlock *btcutil.Block) ([]SpentTxOut
 // spentTxOutHeaderCode returns the calculated header code to be used when
 // serializing the provided stxo entry.
 func spentTxOutHeaderCode(stxo *SpentTxOut) uint64 {
-	// As described in the serialization format comments, the header code
-	// encodes the height shifted over one bit and the coinbase flag in the
-	// lowest bit.
-	headerCode := uint64(stxo.Height) << 1
+	// Blackcoin: bit 0 = coinbase, bit 1 = coinstake, bits 2-x = height.
+	headerCode := uint64(stxo.Height) << 2
 	if stxo.IsCoinBase {
 		headerCode |= 0x01
+	}
+	if stxo.IsCoinStake {
+		headerCode |= 0x02
 	}
 
 	return headerCode
@@ -298,13 +305,8 @@ func spentTxOutHeaderCode(stxo *SpentTxOut) uint64 {
 // spentTxOutSerializeSize returns the number of bytes it would take to
 // serialize the passed stxo according to the format described above.
 func spentTxOutSerializeSize(stxo *SpentTxOut) int {
-	size := serializeSizeVLQ(spentTxOutHeaderCode(stxo))
-	if stxo.Height > 0 {
-		// The legacy v1 spend journal format conditionally tracked the
-		// containing transaction version when the height was non-zero,
-		// so this is required for backwards compat.
-		size += serializeSizeVLQ(0)
-	}
+	size := serializeSizeVLQ(spentTxOutHeaderCode(stxo)) +
+		serializeSizeVLQ(uint64(stxo.TxTime))
 	return size + compressedTxOutSize(uint64(stxo.Amount), stxo.PkScript)
 }
 
@@ -315,12 +317,7 @@ func spentTxOutSerializeSize(stxo *SpentTxOut) int {
 func putSpentTxOut(target []byte, stxo *SpentTxOut) int {
 	headerCode := spentTxOutHeaderCode(stxo)
 	offset := putVLQ(target, headerCode)
-	if stxo.Height > 0 {
-		// The legacy v1 spend journal format conditionally tracked the
-		// containing transaction version when the height was non-zero,
-		// so this is required for backwards compat.
-		offset += putVLQ(target[offset:], 0)
-	}
+	offset += putVLQ(target[offset:], uint64(stxo.TxTime))
 	return offset + putCompressedTxOut(target[offset:], uint64(stxo.Amount),
 		stxo.PkScript)
 }
@@ -341,23 +338,17 @@ func decodeSpentTxOut(serialized []byte, stxo *SpentTxOut) (int, error) {
 			"header code")
 	}
 
-	// Decode the header code.
-	//
-	// Bit 0 indicates containing transaction is a coinbase.
-	// Bits 1-x encode height of containing transaction.
+	// Blackcoin: bit 0 = coinbase, bit 1 = coinstake, bits 2-x = height.
 	stxo.IsCoinBase = code&0x01 != 0
-	stxo.Height = int32(code >> 1)
-	if stxo.Height > 0 {
-		// The legacy v1 spend journal format conditionally tracked the
-		// containing transaction version when the height was non-zero,
-		// so this is required for backwards compat.
-		_, bytesRead := deserializeVLQ(serialized[offset:])
-		offset += bytesRead
-		if offset >= len(serialized) {
-			return offset, errDeserialize("unexpected end of data " +
-				"after reserved")
-		}
+	stxo.IsCoinStake = code&0x02 != 0
+	stxo.Height = int32(code >> 2)
+	txTime, bytesRead := deserializeVLQ(serialized[offset:])
+	offset += bytesRead
+	if offset >= len(serialized) {
+		return offset, errDeserialize("unexpected end of data " +
+			"after txTime")
 	}
+	stxo.TxTime = uint32(txTime)
 
 	// Decode the compressed txout.
 	amount, pkScript, bytesRead, err := decodeCompressedTxOut(
@@ -635,12 +626,13 @@ func utxoEntryHeaderCode(entry *UtxoEntry) (uint64, error) {
 		return 0, AssertError("attempt to serialize spent utxo header")
 	}
 
-	// As described in the serialization format comments, the header code
-	// encodes the height shifted over one bit and the coinbase flag in the
-	// lowest bit.
-	headerCode := uint64(entry.BlockHeight()) << 1
+	// Blackcoin: bit 0 = coinbase, bit 1 = coinstake, bits 2-x = height.
+	headerCode := uint64(entry.BlockHeight()) << 2
 	if entry.IsCoinBase() {
 		headerCode |= 0x01
+	}
+	if entry.IsCoinStake() {
+		headerCode |= 0x02
 	}
 
 	return headerCode, nil
@@ -662,12 +654,13 @@ func serializeUtxoEntry(entry *UtxoEntry) ([]byte, error) {
 
 	// Calculate the size needed to serialize the entry.
 	size := serializeSizeVLQ(headerCode) +
+		serializeSizeVLQ(uint64(entry.TxTime())) +
 		compressedTxOutSize(uint64(entry.Amount()), entry.PkScript())
 
-	// Serialize the header code followed by the compressed unspent
-	// transaction output.
+	// Serialize header code, txTime, and compressed unspent output.
 	serialized := make([]byte, size)
 	offset := putVLQ(serialized, headerCode)
+	offset += putVLQ(serialized[offset:], uint64(entry.TxTime()))
 	offset += putCompressedTxOut(serialized[offset:], uint64(entry.Amount()),
 		entry.PkScript())
 
@@ -684,12 +677,16 @@ func deserializeUtxoEntry(serialized []byte) (*UtxoEntry, error) {
 		return nil, errDeserialize("unexpected end of data after header")
 	}
 
-	// Decode the header code.
-	//
-	// Bit 0 indicates whether the containing transaction is a coinbase.
-	// Bits 1-x encode height of containing transaction.
+	// Blackcoin: bit 0 = coinbase, bit 1 = coinstake, bits 2-x = height.
 	isCoinBase := code&0x01 != 0
-	blockHeight := int32(code >> 1)
+	isCoinStake := code&0x02 != 0
+	blockHeight := int32(code >> 2)
+
+	txTime, bytesRead := deserializeVLQ(serialized[offset:])
+	offset += bytesRead
+	if offset >= len(serialized) {
+		return nil, errDeserialize("unexpected end of data after txTime")
+	}
 
 	// Decode the compressed unspent transaction output.
 	amount, pkScript, _, err := decodeCompressedTxOut(serialized[offset:])
@@ -702,10 +699,14 @@ func deserializeUtxoEntry(serialized []byte) (*UtxoEntry, error) {
 		amount:      int64(amount),
 		pkScript:    pkScript,
 		blockHeight: blockHeight,
+		txTime:      uint32(txTime),
 		packedFlags: 0,
 	}
 	if isCoinBase {
 		entry.packedFlags |= tfCoinBase
+	}
+	if isCoinStake {
+		entry.packedFlags |= tfCoinStake
 	}
 
 	return entry, nil
