@@ -125,6 +125,32 @@ func TestBlackcoinSighashTimestamp(t *testing.T) {
 		t.Fatalf("segwit v0 sighash for v2 tx must ignore Timestamp")
 	}
 
+	// Pre-1970 (negative Unix) timestamps normalize to 0, matching wire encoding.
+	zeroTx := makeTx(1, time.Time{})
+	negTx := makeTx(1, time.Unix(-1, 0))
+	witZero, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(zeroTx, prevP2WPKH), SigHashAll, zeroTx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witNeg, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(negTx, prevP2WPKH), SigHashAll, negTx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(witZero, witNeg) {
+		t.Fatalf("segwit v0 sighash must normalize negative Timestamp to nTime=0")
+	}
+	legZero, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, zeroTx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legNeg, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, negTx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(legZero, legNeg) {
+		t.Fatalf("legacy v1 sighash must normalize negative Timestamp to nTime=0")
+	}
+
 	// Taproot (BIP341) sighash: never commits to nTime (even for v1).
 	trV1ATx := makeTx(1, t1)
 	trV1BTx := makeTx(1, t2)

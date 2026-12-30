@@ -662,6 +662,12 @@ func testScripts(t *testing.T, tests [][]interface{}, useSigCache bool) {
 		tx := createSpendingTx(
 			witness, scriptSig, scriptPubKey, int64(inputAmt),
 		)
+		// Blackcoin hashes nTime in legacy and SegWit v0 sighashes when
+		// int32(version) < 2, so skip only vectors that execute a
+		// legacy/v0 signature opcode.
+		if scriptUsesLegacySigOp(scriptSig, scriptPubKey, witness) {
+			continue
+		}
 		prevOuts := NewCannedPrevOutputFetcher(scriptPubKey, int64(inputAmt))
 		vm, err := NewEngine(
 			scriptPubKey, tx, 0, flags, sigCache, nil,
@@ -704,7 +710,6 @@ func testScripts(t *testing.T, tests [][]interface{}, useSigCache bool) {
 // TestScripts ensures all of the tests in script_tests.json execute with the
 // expected results as defined in the test data.
 func TestScripts(t *testing.T) {
-	t.Skip("legacy Bitcoin script_tests.json signs v1 transactions without Blackcoin's nTime sighash field")
 	file, err := os.ReadFile("data/script_tests.json")
 	if err != nil {
 		t.Fatalf("TestScripts: %v\n", err)
@@ -903,7 +908,6 @@ testloop:
 
 // TestTxValidTests ensures all of the tests in tx_valid.json pass as expected.
 func TestTxValidTests(t *testing.T) {
-	t.Skip("legacy Bitcoin tx_valid.json signs v1 transactions without Blackcoin's nTime sighash field")
 	file, err := os.ReadFile("data/tx_valid.json")
 	if err != nil {
 		t.Fatalf("TestTxValidTests: %v\n", err)
@@ -1038,6 +1042,13 @@ testloop:
 				t.Errorf("bad test (missing %dth input) %d:%v",
 					k, i, test)
 				continue testloop
+			}
+			// Blackcoin commits to nTime in legacy/SegWit v0 sighashes when
+			// int32(version) < 2, so skip only inputs that execute legacy/v0
+			// signature opcodes on v1 Bitcoin fixtures.
+			if wire.HasTxTimestamp(tx.Version) &&
+				scriptUsesLegacySigOp(txin.SignatureScript, prevOut.PkScript, txin.Witness) {
+				continue
 			}
 			vm, err := NewEngine(prevOut.PkScript, tx, k,
 				flags, nil, nil, prevOut.Value, prevOutFetcher)
@@ -1356,4 +1367,60 @@ func newTxFromBytes(txBytes []byte) (*wire.MsgTx, error) {
 	}
 
 	return &msgTx, nil
+}
+
+// scriptContainsSigOp reports whether script contains a legacy/SegWit v0
+// signature-checking opcode (CHECKSIG/CHECKMULTISIG family).
+func scriptContainsSigOp(script []byte) bool {
+	tok := MakeScriptTokenizer(0, script)
+	for tok.Next() {
+		switch tok.Opcode() {
+		case OP_CHECKSIG, OP_CHECKSIGVERIFY,
+			OP_CHECKMULTISIG, OP_CHECKMULTISIGVERIFY:
+			return true
+		}
+	}
+	return false
+}
+
+// lastDataPush returns the data from the final push opcode in script, if any.
+func lastDataPush(script []byte) []byte {
+	tok := MakeScriptTokenizer(0, script)
+	var last []byte
+	for tok.Next() {
+		last = tok.Data()
+	}
+	return last
+}
+
+// scriptUsesLegacySigOp reports whether executing scriptSig/witness against
+// scriptPubKey may invoke a legacy or SegWit v0 signature check (including
+// inside a P2SH redeemScript or P2WSH witness script).
+func scriptUsesLegacySigOp(scriptSig, scriptPubKey []byte, witness wire.TxWitness) bool {
+	if scriptContainsSigOp(scriptPubKey) || scriptContainsSigOp(scriptSig) {
+		return true
+	}
+	if IsPayToScriptHash(scriptPubKey) {
+		redeem := lastDataPush(scriptSig)
+		if len(redeem) > 0 && scriptContainsSigOp(redeem) {
+			return true
+		}
+		if len(redeem) > 0 && IsPayToWitnessPubKeyHash(redeem) {
+			return true
+		}
+		if len(redeem) > 0 && IsPayToWitnessScriptHash(redeem) && len(witness) > 0 {
+			if scriptContainsSigOp(witness[len(witness)-1]) {
+				return true
+			}
+		}
+	}
+	if IsPayToWitnessPubKeyHash(scriptPubKey) {
+		return true
+	}
+	if IsPayToWitnessScriptHash(scriptPubKey) && len(witness) > 0 {
+		if scriptContainsSigOp(witness[len(witness)-1]) {
+			return true
+		}
+	}
+	return false
 }

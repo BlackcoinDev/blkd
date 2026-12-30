@@ -219,7 +219,9 @@ func calcWitnessSignatureHashRaw(subScript []byte, sigHashes *TxSigHashes,
 		if wire.HasTxTimestamp(tx.Version) {
 			var nTime uint32
 			if !tx.Timestamp.IsZero() {
-				nTime = uint32(tx.Timestamp.Unix())
+				if u := tx.Timestamp.Unix(); u > 0 {
+					nTime = uint32(u)
+				}
 			}
 			binary.LittleEndian.PutUint32(scratch[:], nTime)
 			w.Write(scratch[:4])
