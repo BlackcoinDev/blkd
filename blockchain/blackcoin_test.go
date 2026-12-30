@@ -384,3 +384,66 @@ func TestBlackcoinReviewRegressions(t *testing.T) {
 		t.Fatalf("chained stake modifier mismatch: got %s want %s", mod2, wantMod2)
 	}
 }
+
+func TestBlackcoinParseDERSignatureLax(t *testing.T) {
+	priv, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := priv.PubKey()
+	digest := chainhash.DoubleHashB([]byte("blackcoin-lax-der-test"))
+	strictSig := ecdsa.Sign(priv, digest)
+	strictBytes := strictSig.Serialize()
+
+	// 1. Strict DER parses and verifies.
+	parsed, err := parseDERSignatureLax(strictBytes)
+	if err != nil {
+		t.Fatalf("strict DER failed: %v", err)
+	}
+	if !parsed.Verify(digest, pub) {
+		t.Fatalf("strict DER signature failed verify")
+	}
+
+	// 2. Non-strict DER with extra leading zero byte on R and trailing byte verifies.
+	rScalar := strictSig.R()
+	rBytes := rScalar.Bytes()
+	rPadded := append([]byte{0x00, 0x00}, rBytes[:]...)
+	sHigh := strictSig.S()
+	if !sHigh.IsOverHalfOrder() {
+		sHigh.Negate()
+	}
+	sHighBytes := sHigh.Bytes()
+	var lax []byte
+	lax = append(lax, 0x30, byte(2+len(rPadded)+2+len(sHighBytes)))
+	lax = append(lax, 0x02, byte(len(rPadded)))
+	lax = append(lax, rPadded...)
+	lax = append(lax, 0x02, byte(len(sHighBytes)))
+	lax = append(lax, sHighBytes[:]...)
+	lax = append(lax, 0xde, 0xad) // trailing garbage ignored by lax parser
+
+	parsedLax, err := parseDERSignatureLax(lax)
+	if err != nil {
+		t.Fatalf("lax/high-S DER failed: %v", err)
+	}
+	parsedS := parsedLax.S()
+	if parsedS.IsOverHalfOrder() {
+		t.Fatalf("parseDERSignatureLax must normalize high-S to low-S")
+	}
+	if !parsedLax.Verify(digest, pub) {
+		t.Fatalf("lax/high-S DER signature failed verify")
+	}
+
+	// 3. Malformed inputs rejected cleanly.
+	for name, bad := range map[string][]byte{
+		"empty":     nil,
+		"no-seq":    {0x31, 0x00},
+		"truncated": {0x30, 0x06, 0x02, 0x01, 0x01},
+		"zero-r":    {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01},
+		"zero-s":    {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00},
+		"r-33-nz":   append(append([]byte{0x30, 0x26, 0x02, 0x21}, bytes.Repeat([]byte{0x01}, 33)...), 0x02, 0x01, 0x01),
+	} {
+		if _, err := parseDERSignatureLax(bad); err == nil {
+			t.Fatalf("expected error for malformed DER %s", name)
+		}
+	}
+}

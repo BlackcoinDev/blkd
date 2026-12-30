@@ -519,9 +519,9 @@ func CheckBlockSignature(block *btcutil.Block) error {
 	if err != nil {
 		return ruleError(ErrBadBlockSignature, fmt.Sprintf("invalid block signing pubkey: %v", err))
 	}
-	// Note: historical blocks with non-strict DER block signatures may need
-	// lax DER parsing during full genesis IBD replay.
-	sig, err := ecdsa.ParseDERSignature(msgBlock.Signature)
+	// Blackcoin More's CPubKey::Verify (src/pubkey.cpp:277-292) uses
+	// ecdsa_signature_parse_der_lax and normalizes high-S before verifying.
+	sig, err := parseDERSignatureLax(msgBlock.Signature)
 	if err != nil {
 		return ruleError(ErrBadBlockSignature, fmt.Sprintf("invalid block signature DER: %v", err))
 	}
@@ -531,6 +531,104 @@ func CheckBlockSignature(block *btcutil.Block) error {
 		return ruleError(ErrBadBlockSignature, "block signature verification failed")
 	}
 	return nil
+}
+
+// parseDERSignatureLax mirrors ecdsa_signature_parse_der_lax in Blackcoin More
+// (src/pubkey.cpp:45-185) so historical non-strict DER and high-S PoS block
+// signatures validate identically to blackmored.
+func parseDERSignatureLax(input []byte) (*ecdsa.Signature, error) {
+	pos := 0
+	if pos == len(input) || input[pos] != 0x30 {
+		return nil, fmt.Errorf("missing DER sequence tag")
+	}
+	pos++
+
+	if pos == len(input) {
+		return nil, fmt.Errorf("missing DER sequence length")
+	}
+	lenbyte := int(input[pos])
+	pos++
+	if lenbyte&0x80 != 0 {
+		lenbyte -= 0x80
+		if lenbyte > len(input)-pos {
+			return nil, fmt.Errorf("truncated DER sequence length")
+		}
+		pos += lenbyte
+	}
+
+	readInt := func() ([]byte, error) {
+		if pos == len(input) || input[pos] != 0x02 {
+			return nil, fmt.Errorf("missing DER integer tag")
+		}
+		pos++
+		if pos == len(input) {
+			return nil, fmt.Errorf("missing DER integer length")
+		}
+		lb := int(input[pos])
+		pos++
+		var ilen int
+		if lb&0x80 != 0 {
+			lb -= 0x80
+			if lb > len(input)-pos {
+				return nil, fmt.Errorf("truncated DER integer length")
+			}
+			for lb > 0 && input[pos] == 0 {
+				pos++
+				lb--
+			}
+			if lb >= 4 {
+				return nil, fmt.Errorf("DER integer length overflow")
+			}
+			for lb > 0 {
+				ilen = (ilen << 8) + int(input[pos])
+				pos++
+				lb--
+			}
+		} else {
+			ilen = lb
+		}
+		if ilen > len(input)-pos {
+			return nil, fmt.Errorf("truncated DER integer")
+		}
+		val := input[pos : pos+ilen]
+		pos += ilen
+		return val, nil
+	}
+
+	rBytes, err := readInt()
+	if err != nil {
+		return nil, err
+	}
+	sBytes, err := readInt()
+	if err != nil {
+		return nil, err
+	}
+
+	for len(rBytes) > 0 && rBytes[0] == 0 {
+		rBytes = rBytes[1:]
+	}
+	for len(sBytes) > 0 && sBytes[0] == 0 {
+		sBytes = sBytes[1:]
+	}
+	if len(rBytes) > 32 || len(sBytes) > 32 {
+		return nil, fmt.Errorf("DER integer exceeds 32 bytes")
+	}
+
+	var rBuf, sBuf [32]byte
+	copy(rBuf[32-len(rBytes):], rBytes)
+	copy(sBuf[32-len(sBytes):], sBytes)
+
+	var r, s btcec.ModNScalar
+	if r.SetBytes(&rBuf) != 0 || r.IsZero() {
+		return nil, fmt.Errorf("invalid signature R scalar")
+	}
+	if s.SetBytes(&sBuf) != 0 || s.IsZero() {
+		return nil, fmt.Errorf("invalid signature S scalar")
+	}
+	if s.IsOverHalfOrder() {
+		s.Negate()
+	}
+	return ecdsa.NewSignature(&r, &s), nil
 }
 
 // CheckUnknownWitnessVersions rejects blocks creating outputs with witness
