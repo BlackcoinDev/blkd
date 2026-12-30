@@ -50,10 +50,11 @@ func shallowCopyTx(tx *wire.MsgTx) wire.MsgTx {
 	// pointers into the contiguous arrays.  This avoids a lot of small
 	// allocations.
 	txCopy := wire.MsgTx{
-		Version:  tx.Version,
-		TxIn:     make([]*wire.TxIn, len(tx.TxIn)),
-		TxOut:    make([]*wire.TxOut, len(tx.TxOut)),
-		LockTime: tx.LockTime,
+		Version:   tx.Version,
+		Timestamp: tx.Timestamp,
+		TxIn:      make([]*wire.TxIn, len(tx.TxIn)),
+		TxOut:     make([]*wire.TxOut, len(tx.TxOut)),
+		LockTime:  tx.LockTime,
 	}
 	txIns := make([]wire.TxIn, len(tx.TxIn))
 	for i, oldTxIn := range tx.TxIn {
@@ -212,6 +213,17 @@ func calcWitnessSignatureHashRaw(subScript []byte, sigHashes *TxSigHashes,
 		// number.
 		binary.LittleEndian.PutUint32(scratch[:], uint32(tx.Version))
 		w.Write(scratch[:4])
+
+		// Blackcoin More (src/script/interpreter.cpp:1655-1658) also
+		// commits to nTime in BIP143 sighashes when int32(version) < 2.
+		if wire.HasTxTimestamp(tx.Version) {
+			var nTime uint32
+			if !tx.Timestamp.IsZero() {
+				nTime = uint32(tx.Timestamp.Unix())
+			}
+			binary.LittleEndian.PutUint32(scratch[:], nTime)
+			w.Write(scratch[:4])
+		}
 
 		// Next write out the possibly pre-calculated hashes for the
 		// sequence numbers of all inputs, and the hashes of the

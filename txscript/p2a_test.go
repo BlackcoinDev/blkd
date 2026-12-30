@@ -113,7 +113,8 @@ func TestExtractPkScriptAddrs_P2A(t *testing.T) {
 		t.Fatalf("ExtractPkScriptAddrs() addrs = %v, want 1 entry",
 			addrs)
 	}
-	const wantAddr = "bc1pfeessrawgf"
+	// Blackcoin mainnet uses HRP "blk" instead of Bitcoin's "bc".
+	const wantAddr = "blk1pfeesmdelcn"
 	if addrs[0].EncodeAddress() != wantAddr {
 		t.Errorf("ExtractPkScriptAddrs() addrs[0] = %v, want %v",
 			addrs[0].EncodeAddress(), wantAddr)

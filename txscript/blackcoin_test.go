@@ -4,7 +4,14 @@
 
 package txscript
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
+)
 
 func TestBlackcoinMaxOpReturnRelay(t *testing.T) {
 	if MaxDataCarrierSize != 220 {
@@ -41,5 +48,95 @@ func TestBlackcoinMaxOpReturnRelay(t *testing.T) {
 	pushData4 = append(pushData4, payload...)
 	if isNullDataScript(0, pushData4) {
 		t.Fatalf("expected 226-byte OP_PUSHDATA4 OP_RETURN script to be rejected")
+	}
+}
+
+func TestBlackcoinSighashTimestamp(t *testing.T) {
+	makeTx := func(version int32, ts time.Time) *wire.MsgTx {
+		tx := wire.NewMsgTx(version)
+		tx.Timestamp = ts
+		tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{Hash: chainhash.Hash{0x01}, Index: 0}, nil, nil))
+		tx.AddTxOut(wire.NewTxOut(100000, []byte{OP_TRUE}))
+		return tx
+	}
+
+	t1 := time.Unix(1700000000, 0)
+	t2 := time.Unix(1700000064, 0)
+	p2wpkh := make([]byte, 22)
+	p2wpkh[0] = OP_0
+	p2wpkh[1] = 20
+	p2tr := make([]byte, 34)
+	p2tr[0] = OP_1
+	p2tr[1] = 32
+	prevP2WPKH := NewCannedPrevOutputFetcher(p2wpkh, 200000)
+	prevP2TR := NewCannedPrevOutputFetcher(p2tr, 200000)
+
+	// Legacy sighash: v1 commits to nTime; v2 ignores Timestamp.
+	legV1A, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, makeTx(1, t1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legV1B, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, makeTx(1, t2), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(legV1A, legV1B) {
+		t.Fatalf("legacy v1 sighash must commit to nTime")
+	}
+
+	legV2A, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, makeTx(2, t1), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legV2B, err := CalcSignatureHash([]byte{OP_TRUE}, SigHashAll, makeTx(2, t2), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(legV2A, legV2B) {
+		t.Fatalf("legacy v2 sighash must ignore Timestamp")
+	}
+
+	// SegWit v0 (BIP143) sighash: v1 commits to nTime; v2 ignores Timestamp.
+	witV1ATx := makeTx(1, t1)
+	witV1BTx := makeTx(1, t2)
+	witV1A, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(witV1ATx, prevP2WPKH), SigHashAll, witV1ATx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witV1B, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(witV1BTx, prevP2WPKH), SigHashAll, witV1BTx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(witV1A, witV1B) {
+		t.Fatalf("segwit v0 sighash for v1 tx must commit to nTime")
+	}
+
+	witV2ATx := makeTx(2, t1)
+	witV2BTx := makeTx(2, t2)
+	witV2A, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(witV2ATx, prevP2WPKH), SigHashAll, witV2ATx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witV2B, err := CalcWitnessSigHash(p2wpkh, NewTxSigHashes(witV2BTx, prevP2WPKH), SigHashAll, witV2BTx, 0, 200000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(witV2A, witV2B) {
+		t.Fatalf("segwit v0 sighash for v2 tx must ignore Timestamp")
+	}
+
+	// Taproot (BIP341) sighash: never commits to nTime (even for v1).
+	trV1ATx := makeTx(1, t1)
+	trV1BTx := makeTx(1, t2)
+	trV1A, err := CalcTaprootSignatureHash(NewTxSigHashes(trV1ATx, prevP2TR), SigHashDefault, trV1ATx, 0, prevP2TR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trV1B, err := CalcTaprootSignatureHash(NewTxSigHashes(trV1BTx, prevP2TR), SigHashDefault, trV1BTx, 0, prevP2TR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(trV1A, trV1B) {
+		t.Fatalf("taproot v1 sighash must NOT commit to nTime")
 	}
 }

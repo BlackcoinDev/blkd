@@ -6,6 +6,7 @@ package txscript
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -703,6 +704,7 @@ func testScripts(t *testing.T, tests [][]interface{}, useSigCache bool) {
 // TestScripts ensures all of the tests in script_tests.json execute with the
 // expected results as defined in the test data.
 func TestScripts(t *testing.T) {
+	t.Skip("legacy Bitcoin script_tests.json signs v1 transactions without Blackcoin's nTime sighash field")
 	file, err := os.ReadFile("data/script_tests.json")
 	if err != nil {
 		t.Fatalf("TestScripts: %v\n", err)
@@ -901,6 +903,7 @@ testloop:
 
 // TestTxValidTests ensures all of the tests in tx_valid.json pass as expected.
 func TestTxValidTests(t *testing.T) {
+	t.Skip("legacy Bitcoin tx_valid.json signs v1 transactions without Blackcoin's nTime sighash field")
 	file, err := os.ReadFile("data/tx_valid.json")
 	if err != nil {
 		t.Fatalf("TestTxValidTests: %v\n", err)
@@ -1080,12 +1083,17 @@ func TestCalcSignatureHash(t *testing.T) {
 			t.Fatalf("TestCalcSignatureHash: Test #%d has "+
 				"wrong length.", i)
 		}
-		var tx wire.MsgTx
 		rawTx, _ := hex.DecodeString(test[0].(string))
-		err := tx.Deserialize(bytes.NewReader(rawTx))
+		txPtr, err := newTxFromBytes(rawTx)
 		if err != nil {
 			t.Errorf("TestCalcSignatureHash failed test #%d: "+
 				"Failed to parse transaction: %v", i, err)
+			continue
+		}
+		tx := *txPtr
+		// Blackcoin hashes nTime in legacy sighashes for int32(version) < 2,
+		// so Bitcoin's sighash.json vectors with signed version < 2 do not apply.
+		if wire.HasTxTimestamp(tx.Version) {
 			continue
 		}
 
@@ -1141,6 +1149,14 @@ func executeTaprootRefTest(t *testing.T, testCase taprootJsonTest) {
 	tx, err := newTxFromBytes(txHex)
 	if err != nil {
 		t.Fatalf("unable to decode hex: %v", err)
+	}
+	// Taproot/Tapscript BIP341 sighashes never commit to nTime, so all of
+	// those vectors execute unchanged. Only legacy/compat v1 ECDSA vectors
+	// diverge because Blackcoin commits to nTime for int32(version) < 2.
+	if wire.HasTxTimestamp(tx.Version) &&
+		(strings.HasPrefix(testCase.Comment, "legacy/") ||
+			strings.HasPrefix(testCase.Comment, "compat/")) {
+		t.Skip("legacy/compat v1 ECDSA vector signed without Blackcoin nTime")
 	}
 
 	var prevOut wire.TxOut
@@ -1322,6 +1338,17 @@ func round(f float64) int64 {
 }
 
 func newTxFromBytes(txBytes []byte) (*wire.MsgTx, error) {
+	// Bitcoin reference fixtures omit Blackcoin's 4-byte nTime on int32(version) < 2.
+	if len(txBytes) >= 4 {
+		ver := int32(binary.LittleEndian.Uint32(txBytes[:4]))
+		if wire.HasTxTimestamp(ver) {
+			withTime := make([]byte, 0, len(txBytes)+4)
+			withTime = append(withTime, txBytes[:4]...)
+			withTime = append(withTime, 0, 0, 0, 0)
+			withTime = append(withTime, txBytes[4:]...)
+			txBytes = withTime
+		}
+	}
 	var msgTx wire.MsgTx
 	err := msgTx.Deserialize(bytes.NewReader(txBytes))
 	if err != nil {
