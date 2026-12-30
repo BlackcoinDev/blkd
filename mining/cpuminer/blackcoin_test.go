@@ -33,14 +33,13 @@ func TestBlackcoinSolveBlockUsesScryptPoWHash(t *testing.T) {
 	))
 	coinbase.AddTxOut(wire.NewTxOut(blockchain.CalcBlockSubsidy(1, params), []byte{txscript.OP_TRUE}))
 
-	// Use regtest mindiff (0x207fffff, matching blackcoinRegTestPowLimit) so
-	// solveBlock finishes in a few Scrypt hashes instead of ~65k hashes.
-	const regtestMinDiffBits = 0x207fffff
+	// RegressionNetParams.PowLimitBits is now 0x207fffff (matching
+	// blackcoinRegTestPowLimit), so solveBlock finishes in a few Scrypt hashes.
 	msgBlock := &wire.MsgBlock{
 		Header: wire.BlockHeader{
 			Version:   0x20000000, // version > 6: BlockHash is SHA256d, PoWHash is Scrypt
 			Timestamp: time.Unix(1700000000, 0),
-			Bits:      regtestMinDiffBits,
+			Bits:      params.PowLimitBits,
 		},
 		Transactions: []*wire.MsgTx{coinbase},
 	}

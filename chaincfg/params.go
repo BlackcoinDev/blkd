@@ -475,7 +475,7 @@ var RegressionNetParams = Params{
 	GenesisBlock:             &regTestGenesisBlock,
 	GenesisHash:              &regTestGenesisHash,
 	PowLimit:                 blackcoinRegTestPowLimit,
-	PowLimitBits:             0x1f00ffff,
+	PowLimitBits:             0x207fffff,
 	PoWNoRetargeting:         true,
 	CoinbaseMaturity:         10,
 	BIP0034Height:            1,

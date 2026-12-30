@@ -5,6 +5,7 @@
 package chaincfg
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/btcsuite/btcd/wire/v2"
@@ -99,5 +100,44 @@ func TestBlackcoinProtocolActivations(t *testing.T) {
 
 	if got := RegressionNetParams.Deployments[DeploymentSegwit].EffectiveAlwaysActiveHeight(); got != 1 {
 		t.Fatalf("expected regtest SegWit AlwaysActiveHeight=1, got %d", got)
+	}
+}
+
+func TestBlackcoinPowLimitBitsMatchesPowLimit(t *testing.T) {
+	compactToBig := func(compact uint32) *big.Int {
+		mant := compact & 0x007fffff
+		exp := compact >> 24
+		bn := new(big.Int).SetUint64(uint64(mant))
+		if exp <= 3 {
+			bn.Rsh(bn, uint(8*(3-exp)))
+		} else {
+			bn.Lsh(bn, uint(8*(exp-3)))
+		}
+		return bn
+	}
+	for _, tc := range []struct {
+		name   string
+		params *Params
+		want   uint32
+	}{
+		{"mainnet", &MainNetParams, 0x1e0fffff},
+		{"testnet", &TestNet3Params, 0x1f00ffff},
+		{"regtest", &RegressionNetParams, 0x207fffff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.params.PowLimitBits != tc.want {
+				t.Fatalf("PowLimitBits=%#08x, want %#08x", tc.params.PowLimitBits, tc.want)
+			}
+			gotBig := compactToBig(tc.params.PowLimitBits)
+			if gotBig.Cmp(tc.params.PowLimit) > 0 {
+				t.Fatalf("compact(PowLimitBits)=%064x exceeds PowLimit=%064x", gotBig, tc.params.PowLimit)
+			}
+			shift := uint(8 * ((tc.params.PowLimitBits >> 24) - 3))
+			gotTop := new(big.Int).Rsh(gotBig, shift)
+			limitTop := new(big.Int).Rsh(tc.params.PowLimit, shift)
+			if gotTop.Cmp(limitTop) != 0 {
+				t.Fatalf("PowLimitBits top bytes %x != PowLimit top bytes %x", gotTop, limitTop)
+			}
+		})
 	}
 }

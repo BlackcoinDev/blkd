@@ -6,6 +6,8 @@ package wire
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 
@@ -270,5 +272,95 @@ func TestMsgTxZeroTimestampEncodesZero(t *testing.T) {
 	// Bytes 4..8 are the serialized uint32 nTime field.
 	if !bytes.Equal(raw[4:8], []byte{0, 0, 0, 0}) {
 		t.Fatalf("expected zero time.Time{} to encode nTime=0, got %x", raw[4:8])
+	}
+}
+
+func TestBlackcoinTxSuperfluousWitnessRecord(t *testing.T) {
+	// v2 tx with BIP144 witness marker+flag (0x00 0x01), 1 input, 1 output,
+	// empty witness stack (0x00), locktime 0 — must fail with errSuperfluousWitnessRecord.
+	raw := []byte{
+		0x02, 0x00, 0x00, 0x00, // version 2 (no nTime)
+		0x00, 0x01, // witness marker & flag
+		0x01, // 1 input
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0xff, 0xff, 0xff, 0xff, // prevout index
+		0x00,                   // empty scriptSig
+		0xff, 0xff, 0xff, 0xff, // sequence
+		0x01,                   // 1 output
+		0, 0, 0, 0, 0, 0, 0, 0, // value 0
+		0x01, 0x51, // script OP_TRUE
+		0x00,       // 0 witness items for input 0 (superfluous!)
+		0, 0, 0, 0, // locktime
+	}
+
+	var tx MsgTx
+	err := tx.BtcDecode(bytes.NewReader(raw), ProtocolVersion, WitnessEncoding)
+	if !errors.Is(err, errSuperfluousWitnessRecord) {
+		t.Fatalf("expected %v, got %v", errSuperfluousWitnessRecord, err)
+	}
+
+	// Same check for v1 tx (with 4-byte nTime).
+	rawV1 := make([]byte, 0, len(raw)+4)
+	rawV1 = append(rawV1, 0x01, 0x00, 0x00, 0x00)
+	rawV1 = append(rawV1, 0x10, 0x20, 0x30, 0x40) // nTime
+	rawV1 = append(rawV1, raw[4:]...)
+	var txV1 MsgTx
+	err = txV1.BtcDecode(bytes.NewReader(rawV1), ProtocolVersion, WitnessEncoding)
+	if !errors.Is(err, errSuperfluousWitnessRecord) {
+		t.Fatalf("v1: expected %v, got %v", errSuperfluousWitnessRecord, err)
+	}
+}
+
+func TestBlackcoinTruncatedDecodeBudget(t *testing.T) {
+	// v2 tx claiming 0xffff inputs with zero remaining bytes must fail fast.
+	var v2Buf bytes.Buffer
+	_ = binary.Write(&v2Buf, binary.LittleEndian, uint32(2))
+	_ = WriteVarInt(&v2Buf, 0, 0xffff)
+	if err := (&MsgTx{}).BtcDecode(bytes.NewReader(v2Buf.Bytes()), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected truncated v2 tx with huge txIn count to fail")
+	}
+
+	// v1 tx claiming 0xffff inputs after nTime must fail fast.
+	var v1Buf bytes.Buffer
+	_ = binary.Write(&v1Buf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&v1Buf, binary.LittleEndian, uint32(1700000000))
+	_ = WriteVarInt(&v1Buf, 0, 0xffff)
+	if err := (&MsgTx{}).BtcDecode(bytes.NewReader(v1Buf.Bytes()), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected truncated v1 tx with huge txIn count to fail")
+	}
+
+	// Wire block with 84B header claiming 0xffff transactions must fail fast.
+	var blkBuf bytes.Buffer
+	var hdr [84]byte
+	hdr[0] = 7
+	blkBuf.Write(hdr[:])
+	_ = WriteVarInt(&blkBuf, 0, 0xffff)
+	if err := (&MsgBlock{}).BtcDecode(bytes.NewReader(blkBuf.Bytes()), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected truncated wire block with huge tx count to fail")
+	}
+}
+
+func TestBlackcoinBlockAndTxWireErrors(t *testing.T) {
+	// Truncated 80B wire header (missing 4B Flags).
+	var shortHdr [80]byte
+	if err := (&BlockHeader{}).BtcDecode(bytes.NewReader(shortHdr[:]), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected 80-byte wire header missing Flags to fail")
+	}
+
+	// Truncated v1 tx (missing nTime bytes).
+	shortV1 := []byte{0x01, 0x00, 0x00, 0x00, 0xaa, 0xbb}
+	if err := (&MsgTx{}).BtcDecode(bytes.NewReader(shortV1), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected v1 tx with truncated nTime to fail")
+	}
+
+	// MsgBlock missing trailing vchBlockSig length byte.
+	var blkNoSig bytes.Buffer
+	var hdr [84]byte
+	hdr[0] = 7
+	blkNoSig.Write(hdr[:])
+	blkNoSig.WriteByte(0x00) // 0 txs, missing sigLen varint
+	if err := (&MsgBlock{}).BtcDecode(bytes.NewReader(blkNoSig.Bytes()), ProtocolVersion, WitnessEncoding); err == nil {
+		t.Fatalf("expected wire block missing vchBlockSig length to fail")
 	}
 }
