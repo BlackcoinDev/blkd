@@ -270,16 +270,15 @@ func (m *CPUMiner) solveBlock(msgBlock *wire.MsgBlock, blockHeight int32,
 				// Non-blocking select to fall through
 			}
 
-			// Update the nonce and hash the block header.  Each
-			// hash is actually a double sha256 (two hashes), so
-			// increment the number of hashes completed for each
-			// attempt accordingly.
+			// Update the nonce and compute the Scrypt PoW hash of the
+			// block header (Blackcoin always validates PoW using Scrypt,
+			// even for version > 6 headers whose block ID is SHA256d).
 			header.Nonce = i
-			hash := header.BlockHash()
-			hashesCompleted += 2
+			hash := header.PoWHash()
+			hashesCompleted++
 
-			// The block is solved when the new block hash is less
-			// than the target difficulty.  Yay!
+			// The block is solved when the PoW hash is less than or equal
+			// to the target difficulty.
 			if blockchain.HashToBig(&hash).Cmp(targetDifficulty) <= 0 {
 				m.updateHashes <- hashesCompleted
 				return true
