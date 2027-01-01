@@ -63,6 +63,7 @@ go build -o blkd .
 go test -v ./blockchain -run "TestBlackcoin|TestBlackmore"
 go test ./mempool ./peer ./btcjson ./rpcclient ./mining/cpuminer
 (cd chaincfg && go test ./...)
+(cd wire && go test ./...)
 (cd txscript && go test ./...)
 go test -run "TestHelp|TestBlackcoinRPC" .
 ```
@@ -91,9 +92,11 @@ go test -run "TestHelp|TestBlackcoinRPC" .
 ### Testnet (Connectivity First)
 
 Use testnet first to validate P2P connectivity, header sync, and RPC. Note that
-testnet's `LastPOWBlock` is `math.MaxInt32`, so testnet does not exercise PoS,
-stake kernels, or PoS block-signature/DER validation; mainnet is required for
-those.
+testnet's `LastPOWBlock` is `math.MaxInt32`, so testnet allows PoW throughout
+and never exercises the **PoW→PoS transition** or `LastPOWBlock` enforcement
+(though any PoS block still runs `CheckProofOfStake`, `CheckBlockSignature`,
+and `CheckCoinStakeTimestamp`, as already exercised on regtest). Mainnet is
+required to validate the PoW→PoS transition and `LastPOWBlock` cutoff.
 
 Sync against a known `blackmored` v29.x peer using `--connect`, or omit
 `--connect` to use DNS seeds:
@@ -207,12 +210,13 @@ That allows adding the exact block as a regression fixture in `blockchain/`.
 Now that regtest PoS sync (`1,575+` blocks, `0` mismatches) is clean, run the mainnet PoS IBD test in this order:
 
 1. **Push and build on the VM**
-   - Push the latest `blackcoin` commits (`5b897e76..d40f1189` and later) to `BlackcoinDev/blackcoin`.
-   - On Ubuntu: pull, rebuild `go build -o blkd .`, and run the targeted tests:
+   - Push the latest `blackcoin` branch to `BlackcoinDev/blkd`.
+   - On Ubuntu: pull (`git pull --ff-only`), rebuild `go build -o blkd .`, and run the targeted tests:
      ```bash
      go test -v ./blockchain -run "TestBlackcoin|TestBlackmore"
      go test ./mempool ./peer ./btcjson ./rpcclient ./mining/cpuminer
      (cd chaincfg && go test ./...)
+     (cd wire && go test ./...)
      (cd txscript && go test ./...)
      go test -run "TestHelp|TestBlackcoinRPC" .
      ```
@@ -253,3 +257,145 @@ Now that regtest PoS sync (`1,575+` blocks, `0` mismatches) is clean, run the ma
 6. **After mainnet IBD passes**
    - Live tip tracking, restart persistence, and basic reorg/mempool/P2P parity tests against `blackmored`.
    - Full workspace regression cleanup and release-readiness checks (remaining legacy test fixtures, unported network params, RPC edge cases).
+
+---
+
+## 9. Repository Module Layout
+
+`blkd` keeps the upstream Go module paths (`github.com/btcsuite/btcd/...`) and
+package directories so merges from `btcsuite/btcd` remain straightforward. There
+are **10 `go.mod` files** (1 root + 9 submodules); modified submodules are wired
+locally via the `replace` block in the root `go.mod`:
+
+| Module | `go.mod` Path | Resolution in Root `go.mod` |
+|--------|---------------|-----------------------------|
+| `github.com/btcsuite/btcd` | `./go.mod` | Root module |
+| `github.com/btcsuite/btcd/address/v2` | `./address/go.mod` | Local (`=> ./address`) |
+| `github.com/btcsuite/btcd/btcec/v2` | `./btcec/go.mod` | Upstream (`v2.5.1`) |
+| `github.com/btcsuite/btcd/btcutil/v2` | `./btcutil/go.mod` | Local (`=> ./btcutil`) |
+| `github.com/btcsuite/btcd/chaincfg/v2` | `./chaincfg/go.mod` | Local (`=> ./chaincfg`) |
+| `github.com/btcsuite/btcd/chainhash/v2` | `./chainhash/go.mod` | Local (`=> ./chainhash`) |
+| `github.com/btcsuite/btcd/psbt/v2` | `./psbt/go.mod` | Local (`=> ./psbt`) |
+| `github.com/btcsuite/btcd/txscript/v2` | `./txscript/go.mod` | Local (`=> ./txscript`) |
+| `github.com/btcsuite/btcd/v2transport` | `./v2transport/go.mod` | Upstream (`v1.1.1`) |
+| `github.com/btcsuite/btcd/wire/v2` | `./wire/go.mod` | Local (`=> ./wire`) |
+
+Notes:
+- `btcec/v2/ecdsa` is a subpackage inside `btcec/v2`, not a separate module.
+- All other directories (`blockchain`, `mempool`, `peer`, `rpcclient`, `btcjson`, `netsync`, `database`, `mining`, `cmd/*`, etc.) are packages inside the root `github.com/btcsuite/btcd` module.
+- Because the modified submodules are separate Go modules, run tests inside them (`(cd wire && go test ./...)`, `(cd chaincfg && go test ./...)`, `(cd txscript && go test ./...)`) in addition to the root module tests.
+
+---
+
+## 10. Wallet Support (`blkwallet` vs `btcwallet`)
+
+`blkd` intentionally does **not** include a built-in wallet or staking engine.
+Like `btcd`, it acts purely as a validating chain server; wallet and optional
+staking functionality belong in separate daemons communicating over RPC/websockets.
+
+`blkctl --wallet` currently remains pointed at `btcwallet` defaults
+(`~/.btcwallet`, `btcwallet.conf`, `rpc.cert`, ports `8332`/`18332`) purely as
+a temporary upstream-compatibility shim. **`btcwallet` is not a practical
+Blackcoin wallet**, because it assumes Bitcoin-specific rules:
+- Legacy `B` addresses, `blk`/`tblk`/`blrt` Bech32 HRPs, mainnet HD coin type
+  `10` (testnet/regtest `1`), and v1 `nTime` transaction serialization.
+- Blackcoin's fee floor (`100,000` sat/kB, min `10,000` sat for vsize ≤ 100),
+  RBF disabled by default, `FutureDrift` timestamps, and v1/v2 tx semantics.
+- PoS requirements: coinstake construction, coin maturity (`500` mainnet / `10`
+  testnet & regtest) for both coinbase and coinstake outputs, stake modifiers,
+  block signing, and reward accounting.
+
+### Planned direction
+1. **Short term:** treat `blkctl --wallet` as upstream/`btcwallet`-compatibility
+   only, not Blackcoin wallet support.
+2. **Medium term (Milestone 8):** build a dedicated non-staking `blkwallet`
+   using Blackcoin chain params and `blkd` transaction/PSBT rules, with its own
+   app dir (`~/.blkwallet`), config (`blkwallet.conf`), cert, and ports.
+3. **Keep `blkd` wallet-free:** `blkd` validates blocks and relays txs;
+   `blkwallet` handles keys, transactions, and PSBT; optional PoS staking lives
+   in a separate module/daemon (Milestone 9).
+4. **Switch defaults:** once `blkwallet` exists, update `blkctl --wallet`
+   defaults to `blkwallet` (keeping explicit flags/cert overrides available).
+
+---
+
+## 11. Roadmap (Remaining Milestones)
+
+### Immediate Finish Line (Rest of Milestone 7)
+1. **Finish mainnet PoS IBD to tip** (`4,232,630` → `6,169,957+`): verify CSV
+   (`4,908,715`), SegWit (`5,805,000`), Protocol V3.1, the 7 pre-V3.2 exploit
+   blocks (`6,119,547`–`6,129,368`), and Protocol V3.2 + Taproot. Preserve any
+   failing block as a regression fixture before changing consensus logic.
+2. **Restart persistence across multiple PoS eras:** stop and restart `blkd` at
+   multiple mainnet PoS heights (not just `~10,002`), verifying persisted
+   `flags`/`stakeModifier` survive reloads across V2/V3 boundaries.
+3. **Live tip, mempool & RPC parity against `blackmored`:**
+   - multi-block reorg handling and sampled RPC diffs (`getblock`,
+     `getblockheader`, `getblockchaininfo`)
+   - v1 tx `nTime` preservation and v2+ omission
+   - `FutureDrift` boundary behavior
+   - Blackcoin fee floor (`10,000` sat min / `100,000` sat/kB)
+   - RBF rejection and sequence selection
+   - rejection of loose coinbase/coinstake transactions from the mempool
+4. **Optional performance polish:** measure during mainnet IBD first; if
+   needed, cache header `BlockHash()` in the block-node/index layer (where
+   hashes are immutable, not inside mutable header structs) to avoid
+   recomputing Scrypt ~3× per pre-V2 header.
+
+### Milestone 8 — Separate Non-Staking Wallet (`blkwallet`)
+1. **Define wallet RPC ports early:** pick distinct ports (e.g.
+   `15716`/`25716`/`35716`) before implementation so `blkctl` defaults and docs
+   do not churn.
+2. **Repository & chain config:** fork/create `blkwallet` with Blackcoin params
+   (`B` legacy addresses, `blk`/`tblk`/`blrt` Bech32 HRPs, mainnet HD coin type
+   `10`, testnet/regtest `1`)
+   and dedicated paths (`~/.blkwallet`, `blkwallet.conf`, `rpc.cert`).
+3. **Beyond chain params:**
+   - handle empty coinbase outputs and coinstake transactions in block
+     parsing/indexing
+   - handle v1 `nTime` in tx serialization/signing while defaulting new spends
+     to v2
+   - enforce Blackcoin dust/fee/maturity rules (`500` mainnet / `10` testnet &
+     regtest for both coinbase and coinstake outputs) and avoid RBF signaling
+     by default
+   - support PSBT v0/v2 and Blackcoin addresses/HRPs
+4. **CLI integration:** keep `blkctl --wallet` on the temporary `btcwallet`
+   shim until `blkwallet` exists (optional non-blocking warning/error when
+   `~/.btcwallet` is absent), then switch defaults to `blkwallet` while keeping
+   explicit flag/cert overrides.
+
+### Milestone 9 — Optional Staking Module (Separate from Normal Wallet)
+1. **Staking metadata / RPC design:** a separate staker needs UTXO metadata
+   beyond a normal wallet model (block height, tx `nTime` / fallback block
+   time, current tip `stakeModifier`, kernel eligibility). Plan an RPC/index
+   extension or wallet-side index before implementing kernel search.
+2. **UTXO / stake selection & kernel search:** respect `nCoinbaseMaturity`,
+   `nStakeTimestampMask` (`0xf`, 16-second ticks), `prev.StakeModifier`, and
+   `CheckStakeKernelHash`.
+3. **Coinstake construction & block signing:** valid PoS blocks with empty
+   coinbase (`vout[0]` empty, optional witness commitment `vout[1]`), coinstake
+   reward (`1.5 BLK + fees`), `OP_RETURN <SignKey>` or P2PK signing carrier, and
+   canonical low-S DER `vchBlockSig`.
+4. **Cold staking / hot-key separation (explicit spike/optional sub-milestone):**
+   because PoS coinstake must spend the stake UTXO and sign the block, true
+   spending/signing key separation requires a specific script/delegation design.
+5. **Staking RPCs & testing:** `getstakinginfo`, stake weight, expected
+   time-to-stake; validate via regtest differential staking against
+   `blackmored` before testnet/mainnet tests.
+
+### Milestone 10 — Hardening, Release Readiness & Ongoing Maintenance
+1. **Wire or remove declared-only params:** `MinimumChainWork` and
+   `DefaultAssumeValid` are currently set in `chaincfg/params.go` but not wired
+   into `blockchain/` or `netsync/`. Either implement and test them or remove
+   them so params do not imply protections that are not enforced.
+2. **CI & test matrix (start earlier than release):** run `go vet` and full
+   per-module tests in CI, track skipped legacy Bitcoin fixtures, and add
+   captured mainnet PoS/V3.2/exploit blocks as differential fixtures.
+3. **Legacy network audit:** remove or clearly quarantine unported Bitcoin
+   params (`TestNet4Params`, `SimNetParams`, `SigNetParams`).
+4. **Packaging & ops:** reproducible release binaries (`blkd`, `blkctl`,
+   `addblock`, `findcheckpoint`, `gencerts`), Docker image publishing, and an
+   optional systemd unit file.
+5. **Upstream tracking:** periodically merge `btcsuite/btcd` security,
+   networking, and storage improvements, and track `blackcoin-more` consensus
+   changes and future protocol activations.
