@@ -33,11 +33,9 @@ updates:
           - "minor"
           - "patch"
 
-  # Dockerfiles (root and CI)
+  # Dockerfiles (root only; Dependabot's docker updater cannot edit .github/workflows/)
   - package-ecosystem: "docker"
-    directories:
-      - "/"
-      - "/.github/workflows"
+    directory: "/"
     target-branch: "blackcoin"
     schedule:
       interval: "weekly"
