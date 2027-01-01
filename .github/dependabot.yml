@@ -1,0 +1,56 @@
+# To get started with Dependabot version updates, you'll need to specify which
+# package ecosystems to update and where the package manifests are located.
+# Please see the documentation for all configuration options:
+# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+version: 2
+updates:
+  # Go modules (root + local submodules)
+  - package-ecosystem: "gomod"
+    directories:
+      - "/"
+      - "/address"
+      - "/btcec"
+      - "/btcutil"
+      - "/chaincfg"
+      - "/chainhash"
+      - "/psbt"
+      - "/txscript"
+      - "/v2transport"
+      - "/wire"
+    target-branch: "blackcoin"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    ignore:
+      # Never bump locally replaced/upstream btcd submodules automatically;
+      # keep them in sync via upstream merges from btcsuite/btcd.
+      - dependency-name: "github.com/btcsuite/btcd/*"
+    groups:
+      go-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Dockerfiles (root and CI)
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/.github/workflows"
+    target-branch: "blackcoin"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+
+  # GitHub Actions workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "blackcoin"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
