@@ -23,7 +23,7 @@ ARG ARCH=amd64
 # sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 # Build on the host platform and cross-compile for ARCH, so no emulation is
 # needed for other architectures.
-FROM --platform=$BUILDPLATFORM golang@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build-container
+FROM --platform=$BUILDPLATFORM golang@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build-container
 
 ARG ARCH
 
